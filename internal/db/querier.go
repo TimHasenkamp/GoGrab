@@ -44,6 +44,8 @@ type Querier interface {
 	ListRequestsByOperator(ctx context.Context, arg ListRequestsByOperatorParams) ([]Request, error)
 	MarkRetrievedAndPurge(ctx context.Context, id uuid.UUID) (MarkRetrievedAndPurgeRow, error)
 	PruneAuditOlderThan(ctx context.Context, occurredAt pgtype.Timestamptz) (int64, error)
+	// Only updates if wrapped_master IS NULL (signup two-shot path).
+	SetCredentialWrappedMaster(ctx context.Context, arg SetCredentialWrappedMasterParams) (int64, error)
 	SubmitCiphertext(ctx context.Context, arg SubmitCiphertextParams) (Request, error)
 	UpdateCredentialAfterUse(ctx context.Context, arg UpdateCredentialAfterUseParams) error
 	UpsertOperator(ctx context.Context, arg UpsertOperatorParams) (Operator, error)

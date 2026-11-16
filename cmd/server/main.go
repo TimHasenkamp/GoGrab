@@ -245,6 +245,7 @@ func buildRouter(cfg config.Config, deps *handlers.Deps, log *slog.Logger) http.
 	mux.Handle("GET /api/admin/auth/signup/status", loginRL(http.HandlerFunc(deps.AuthSignupStatus)))
 	mux.Handle("POST /api/admin/auth/signup/begin", signupRL(http.HandlerFunc(deps.AuthSignupBegin)))
 	mux.Handle("POST /api/admin/auth/signup/finish", signupRL(http.HandlerFunc(deps.AuthSignupFinish)))
+	mux.Handle("POST /api/admin/auth/signup/set-master", admin(http.HandlerFunc(deps.AuthSignupSetMaster)))
 
 	mux.Handle("GET /api/admin/audit", admin(http.HandlerFunc(deps.AdminAudit)))
 

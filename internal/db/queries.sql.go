@@ -712,6 +712,35 @@ func (q *Queries) PruneAuditOlderThan(ctx context.Context, occurredAt pgtype.Tim
 	return result.RowsAffected(), nil
 }
 
+const setCredentialWrappedMaster = `-- name: SetCredentialWrappedMaster :execrows
+UPDATE webauthn_credentials
+SET wrapped_master = $3,
+    wrap_iv        = $4
+WHERE id = $1 AND operator_id = $2
+  AND wrapped_master IS NULL
+`
+
+type SetCredentialWrappedMasterParams struct {
+	ID            uuid.UUID
+	OperatorID    uuid.UUID
+	WrappedMaster []byte
+	WrapIv        []byte
+}
+
+// Only updates if wrapped_master IS NULL (signup two-shot path).
+func (q *Queries) SetCredentialWrappedMaster(ctx context.Context, arg SetCredentialWrappedMasterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setCredentialWrappedMaster,
+		arg.ID,
+		arg.OperatorID,
+		arg.WrappedMaster,
+		arg.WrapIv,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const submitCiphertext = `-- name: SubmitCiphertext :one
 UPDATE requests
 SET ciphertext = $2,
