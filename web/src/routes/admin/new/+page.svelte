@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { adminApi, type ApiError } from '$lib/api';
   import { generateKey, exportKeyB64url } from '$lib/crypto';
   import { session } from '$lib/session.svelte';
+  import Icon from '$lib/Icon.svelte';
   import {
     type FormField,
     type FieldType,
@@ -27,6 +29,11 @@
   let shareUrl = $state<string | null>(null);
   let requestId = $state<string | null>(null);
   let copied = $state(false);
+  let canNativeShare = $state(false);
+
+  onMount(() => {
+    canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  });
 
   function addField(type: FieldType) {
     if (fields.length >= MAX_FIELDS) return;
@@ -80,7 +87,7 @@
     e.preventDefault();
     if (submitting) return;
     if (!session.isUnlocked) {
-      error = 'Session ist nicht entsperrt — bitte oben links entsperren.';
+      error = 'Session ist nicht entsperrt — bitte zuerst entsperren.';
       return;
     }
     submitting = true;
@@ -105,6 +112,7 @@
       // Keep around so /admin/[id] can offer "show share URL again" while
       // this tab stays open.
       session.rememberShareUrl(requestId, shareUrl);
+      window.scrollTo({ top: 0 });
     } catch (e) {
       error = (e as Error).message || (e as ApiError).message || 'Konnte Request nicht anlegen';
     } finally {
@@ -112,11 +120,37 @@
     }
   }
 
+  // Same-route navigation keeps component state, so reset explicitly instead
+  // of reloading (a reload would drop the in-memory master key).
+  function reset() {
+    description = '';
+    expiresInHours = 72;
+    customForm = false;
+    fields = defaultSchema();
+    shareUrl = null;
+    requestId = null;
+    error = null;
+    window.scrollTo({ top: 0 });
+  }
+
   async function copyShare() {
     if (!shareUrl) return;
     await navigator.clipboard.writeText(shareUrl);
     copied = true;
     setTimeout(() => (copied = false), 1500);
+  }
+
+  async function nativeShare() {
+    if (!shareUrl) return;
+    try {
+      await navigator.share({
+        title: 'Sichere Übermittlung',
+        text: `Bitte hinterlege das Geheimnis sicher über diesen einmaligen Link (${description.trim()}):`,
+        url: shareUrl
+      });
+    } catch {
+      // user dismissed the share sheet — nothing to do
+    }
   }
 
   function mailtoHref(): string {
@@ -127,26 +161,30 @@
     );
     return `mailto:?subject=${subject}&body=${body}`;
   }
+
+  const inputClass =
+    'mt-1 block min-h-11 w-full rounded-lg border border-border-strong bg-card px-3 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent';
+  const smallLabel = 'text-xs font-medium text-muted-foreground';
+  const ghostBtn =
+    'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-card px-4 text-sm font-medium text-foreground hover:bg-background';
+  const iconBtn =
+    'grid h-11 w-11 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30';
 </script>
 
 <svelte:head><title>GoGrab — Neuer Request</title></svelte:head>
 
-<div class="mx-auto max-w-2xl px-6 py-8">
-  <a href="/admin" class="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="15 18 9 12 15 6" />
-    </svg>
+<div class="mx-auto max-w-2xl px-4 py-5 sm:px-6 sm:py-8">
+  <a href="/admin" class="mb-4 hidden min-h-11 items-center gap-1 text-sm text-muted-foreground hover:text-foreground sm:inline-flex">
+    <Icon name="chevron-left" size={14} />
     Zurück zur Liste
   </a>
 
   {#if shareUrl}
     <!-- Success / share screen -->
     <div class="rounded-xl border border-success/30 bg-card shadow-sm">
-      <div class="border-b border-success/30 bg-success/10 px-6 py-4">
+      <div class="border-b border-success/30 bg-success/10 px-4 py-4 sm:px-6">
         <div class="flex items-center gap-2">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="text-success">
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
+          <Icon name="check" size={20} strokeWidth={2.5} class="text-success" />
           <h1 class="text-lg font-semibold text-success">Request angelegt</h1>
         </div>
         <p class="mt-1 text-sm text-success">
@@ -154,48 +192,49 @@
         </p>
       </div>
 
-      <div class="space-y-4 p-6">
-        <!-- The URL -->
+      <div class="space-y-4 p-4 sm:p-6">
         <div>
-          <div class="mb-1 flex items-center justify-between">
-            <label for="share" class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              Share-URL
-            </label>
-            <button
-              type="button"
-              onclick={copyShare}
-              class="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-background shadow-sm hover:bg-accent-hover"
-            >
-              {#if copied}
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-                Kopiert
-              {:else}
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-                Kopieren
-              {/if}
-            </button>
-          </div>
+          <label for="share" class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            Share-URL
+          </label>
           <textarea
             id="share"
             readonly
             rows="3"
-            class="w-full break-all rounded-md border border-border-strong bg-background p-3 font-mono text-xs text-foreground"
+            onfocus={(e) => (e.currentTarget as HTMLTextAreaElement).select()}
+            class="mt-1 w-full resize-none break-all rounded-lg border border-border-strong bg-background p-3 font-mono text-xs text-foreground"
             >{shareUrl}</textarea
           >
+          <div class="mt-2 grid gap-2 {canNativeShare ? 'grid-cols-2' : 'grid-cols-1'} sm:flex">
+            {#if canNativeShare}
+              <button
+                type="button"
+                onclick={nativeShare}
+                class="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-medium text-background shadow-sm hover:bg-accent-hover sm:min-h-11"
+              >
+                <Icon name="link" size={16} />
+                Teilen …
+              </button>
+            {/if}
+            <button
+              type="button"
+              onclick={copyShare}
+              class="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-lg px-4 text-sm font-medium shadow-sm sm:min-h-11 {canNativeShare
+                ? 'border border-border-strong bg-card text-foreground hover:bg-background'
+                : 'bg-accent text-background hover:bg-accent-hover'}"
+            >
+              <Icon name={copied ? 'check' : 'copy'} size={16} />
+              {copied ? 'Kopiert' : 'Kopieren'}
+            </button>
+          </div>
         </div>
 
-        <!-- What now -->
-        <div class="rounded-md border border-border bg-background p-3 text-sm text-foreground">
+        <div class="rounded-lg border border-border bg-background p-3 text-sm text-foreground">
           <p class="font-medium text-foreground">Was passiert jetzt?</p>
           <ol class="mt-1 list-decimal space-y-0.5 pl-4 text-foreground">
             <li>Schicke den Link per Mail / Messenger an den Kunden.</li>
             <li>
-              Sobald er einreicht, klick im Request-Detail auf <em>Abrufen</em> — deine
+              Sobald er einreicht, tippe im Request-Detail auf <em>Abrufen</em> — deine
               entsperrte Session entschlüsselt das Geheimnis automatisch.
             </li>
             <li>Beim Abruf wird der Chiffretext einmalig gelesen und auf dem Server gelöscht.</li>
@@ -205,43 +244,27 @@
           </p>
         </div>
 
-        <div class="flex flex-wrap gap-2 pt-2">
-          <a
-            href={mailtoHref()}
-            class="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm font-medium text-background shadow-sm hover:bg-accent-hover"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
-              <polyline points="22,6 12,13 2,6" />
-            </svg>
+        <div class="grid gap-2 pt-1 sm:flex sm:flex-wrap">
+          <a href={mailtoHref()} class={ghostBtn}>
+            <Icon name="mail" size={16} />
             Per Mail senden
           </a>
-          <a
-            href="/admin/{requestId}"
-            class="rounded-md border border-border-strong bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-background"
-          >
-            Zum Request
-          </a>
-          <a
-            href="/admin/new"
-            class="rounded-md border border-border-strong bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-background"
-          >
-            Noch einen anlegen
-          </a>
+          <a href="/admin/{requestId}" class={ghostBtn}>Zum Request</a>
+          <button type="button" onclick={reset} class={ghostBtn}>Noch einen anlegen</button>
         </div>
       </div>
     </div>
   {:else}
     <!-- Form -->
     <div class="rounded-xl border border-border bg-card shadow-sm">
-      <div class="border-b border-border px-6 py-4">
+      <div class="border-b border-border px-4 py-4 sm:px-6">
         <h1 class="text-lg font-semibold text-foreground">Neuer Secret-Request</h1>
         <p class="mt-1 text-sm text-muted-foreground">
           Beschreibe, was der Kunde eingeben soll. Der Inhalt wird im Browser des Kunden verschlüsselt — der Server bekommt nie Klartext zu sehen.
         </p>
       </div>
 
-      <form onsubmit={submit} class="space-y-5 p-6">
+      <form onsubmit={submit} class="space-y-6 p-4 sm:space-y-5 sm:p-6">
         <div>
           <label for="desc" class="block text-sm font-medium text-foreground">
             Beschreibung
@@ -251,221 +274,212 @@
             id="desc"
             required
             maxlength="200"
+            enterkeyhint="done"
+            autocomplete="off"
             bind:value={description}
-            class="mt-1 block w-full rounded-md border border-border-strong px-3 py-2 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+            class={inputClass}
             placeholder="z.B. Bitte hinterlege dein WLAN-Passwort"
           />
-          <p class="mt-1 text-xs text-muted-foreground">
-            {description.length}/200 Zeichen
-          </p>
+          <p class="mt-1 text-xs text-muted-foreground">{description.length}/200 Zeichen</p>
         </div>
 
-        <div>
-          <span class="block text-sm font-medium text-foreground">Ablaufzeit</span>
-          <div class="mt-2 flex flex-wrap gap-2">
+        <fieldset>
+          <legend class="block text-sm font-medium text-foreground">Ablaufzeit</legend>
+          <div class="mt-2 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
             {#each expiryPresets as p (p.hours)}
               <button
                 type="button"
+                aria-pressed={expiresInHours === p.hours}
                 onclick={() => (expiresInHours = p.hours)}
-                class="rounded-md border px-3 py-1.5 text-sm font-medium transition {expiresInHours === p.hours
+                class="min-h-11 rounded-lg border px-3 text-sm font-medium transition {expiresInHours === p.hours
                   ? 'border-accent bg-accent text-background'
                   : 'border-border-strong bg-card text-foreground hover:border-accent'}"
               >
                 {p.label}
               </button>
             {/each}
-            <label class="flex items-center gap-2 text-sm text-muted-foreground">
+            <label class="col-span-2 flex items-center gap-2 text-sm text-muted-foreground">
               <span>oder</span>
               <input
                 type="number"
+                inputmode="numeric"
+                enterkeyhint="done"
                 min="1"
                 max="720"
+                aria-label="Stunden"
                 bind:value={expiresInHours}
-                class="w-20 rounded-md border border-border-strong px-2 py-1 text-sm"
+                class="min-h-11 w-24 rounded-lg border border-border-strong px-3 text-sm"
               />
-              <span>h</span>
+              <span>Stunden</span>
             </label>
           </div>
-        </div>
+        </fieldset>
 
         <!-- Form builder (collapsed by default) -->
         <div>
-          <div class="flex items-start justify-between gap-3">
+          <div class="flex items-center justify-between gap-3">
             <div>
-              <span class="text-sm font-medium text-foreground">Formular</span>
+              <span id="custom-form-label" class="text-sm font-medium text-foreground">Eigenes Formular</span>
               <p class="mt-0.5 text-xs text-muted-foreground">
                 {#if customForm}
                   Du baust eigene Felder. Bei Passwort-Feldern bekommt der Kunde einen Generator.
                 {:else}
-                  Ein mehrzeiliges Textfeld — der Kunde gibt einen freien Text ein.
+                  Aus: ein mehrzeiliges Textfeld für freien Text.
                 {/if}
               </p>
             </div>
-            <label
-              class="flex shrink-0 cursor-pointer items-center gap-2"
-              title={customForm ? 'Zurück zu Standard-Textfeld' : 'Eigenes Formular bauen'}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={customForm}
+              aria-labelledby="custom-form-label"
+              onclick={() => (customForm = !customForm)}
+              class="grid h-11 w-14 shrink-0 place-items-center"
             >
-              <span class="text-xs font-medium text-muted-foreground">{customForm ? 'an' : 'aus'}</span>
-              <span class="relative inline-block h-5 w-9">
-                <input type="checkbox" bind:checked={customForm} class="peer sr-only" />
-                <span class="absolute inset-0 rounded-full bg-border-strong transition-colors peer-checked:bg-accent"></span>
-                <span class="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-card shadow transition-transform peer-checked:translate-x-4"></span>
+              <span class="relative inline-block h-6 w-11 rounded-full transition-colors {customForm ? 'bg-accent' : 'bg-border-strong'}">
+                <span
+                  class="absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-card shadow transition-transform {customForm
+                    ? 'translate-x-5'
+                    : ''}"
+                ></span>
               </span>
-            </label>
+            </button>
           </div>
 
           {#if customForm}
-          <div class="mt-3">
-          <div class="mb-2 flex items-center justify-end">
-            <span class="text-xs text-muted-foreground">{fields.length} / {MAX_FIELDS} Felder</span>
-          </div>
+            <div class="mt-3">
+              <div class="mb-2 flex items-center justify-end">
+                <span class="text-xs text-muted-foreground">{fields.length} / {MAX_FIELDS} Felder</span>
+              </div>
 
-          <ul class="space-y-2">
-            {#each fields as f, idx (idx)}
-              <li class="rounded-lg border border-border bg-background p-3">
-                <div class="flex items-start gap-2">
-                  <div class="flex flex-col gap-0.5">
-                    <button
-                      type="button"
-                      onclick={() => moveField(idx, -1)}
-                      disabled={idx === 0}
-                      class="rounded p-0.5 text-muted-foreground/70 hover:bg-muted hover:text-foreground disabled:opacity-30"
-                      title="Hoch"
-                      aria-label="Hoch"
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15" /></svg>
-                    </button>
-                    <button
-                      type="button"
-                      onclick={() => moveField(idx, 1)}
-                      disabled={idx === fields.length - 1}
-                      class="rounded p-0.5 text-muted-foreground/70 hover:bg-muted hover:text-foreground disabled:opacity-30"
-                      title="Runter"
-                      aria-label="Runter"
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
-                    </button>
-                  </div>
-
-                  <div class="grid flex-1 grid-cols-12 gap-2">
-                    <div class="col-span-12 sm:col-span-7">
-                      <label class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground" for="label-{idx}">
-                        Label
-                      </label>
-                      <input
-                        id="label-{idx}"
-                        required
-                        maxlength={MAX_LABEL}
-                        bind:value={fields[idx]!.label}
-                        onblur={() => commitLabel(idx)}
-                        class="mt-0.5 block w-full rounded-md border border-border-strong bg-card px-2 py-1.5 text-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
-                        placeholder="z.B. WLAN-Passwort"
-                      />
+              <ul class="space-y-3">
+                {#each fields as f, idx (idx)}
+                  <li class="rounded-lg border border-border bg-background p-3">
+                    <div class="grid grid-cols-12 gap-x-2 gap-y-3">
+                      <div class="col-span-12 sm:col-span-7">
+                        <label class={smallLabel} for="label-{idx}">Label</label>
+                        <input
+                          id="label-{idx}"
+                          required
+                          maxlength={MAX_LABEL}
+                          enterkeyhint="next"
+                          autocomplete="off"
+                          bind:value={fields[idx]!.label}
+                          onblur={() => commitLabel(idx)}
+                          class={inputClass}
+                          placeholder="z.B. WLAN-Passwort"
+                        />
+                      </div>
+                      <div class="col-span-12 sm:col-span-5">
+                        <label class={smallLabel} for="type-{idx}">Typ</label>
+                        <select id="type-{idx}" bind:value={fields[idx]!.type} class={inputClass}>
+                          <option value="text">{fieldTypeLabel.text}</option>
+                          <option value="password">{fieldTypeLabel.password}</option>
+                          <option value="textarea">{fieldTypeLabel.textarea}</option>
+                        </select>
+                      </div>
+                      <div class="col-span-12">
+                        <label class={smallLabel} for="ph-{idx}">
+                          Platzhalter <span class="font-normal text-muted-foreground/70">— optional</span>
+                        </label>
+                        <input
+                          id="ph-{idx}"
+                          maxlength={MAX_PLACEHOLDER}
+                          enterkeyhint="next"
+                          autocomplete="off"
+                          bind:value={fields[idx]!.placeholder}
+                          class={inputClass}
+                          placeholder="z.B. FritzBox-Standard…"
+                        />
+                      </div>
                     </div>
-                    <div class="col-span-12 sm:col-span-5">
-                      <label class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground" for="type-{idx}">
-                        Typ
-                      </label>
-                      <select
-                        id="type-{idx}"
-                        bind:value={fields[idx]!.type}
-                        class="mt-0.5 block w-full rounded-md border border-border-strong bg-card px-2 py-1.5 text-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+                    <div class="mt-2 flex items-center justify-between border-t border-border pt-2">
+                      <div class="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onclick={() => moveField(idx, -1)}
+                          disabled={idx === 0}
+                          class={iconBtn}
+                          aria-label="Feld {idx + 1} nach oben"
+                        >
+                          <Icon name="arrow-up" size={18} />
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => moveField(idx, 1)}
+                          disabled={idx === fields.length - 1}
+                          class={iconBtn}
+                          aria-label="Feld {idx + 1} nach unten"
+                        >
+                          <Icon name="arrow-down" size={18} />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onclick={() => removeField(idx)}
+                        class="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm text-muted-foreground hover:bg-danger/15 hover:text-danger"
+                        aria-label="Feld {idx + 1} entfernen"
                       >
-                        <option value="text">{fieldTypeLabel.text}</option>
-                        <option value="password">{fieldTypeLabel.password}</option>
-                        <option value="textarea">{fieldTypeLabel.textarea}</option>
-                      </select>
+                        <Icon name="trash-2" size={16} />
+                        <span>Entfernen</span>
+                      </button>
                     </div>
-                    <div class="col-span-12">
-                      <label class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground" for="ph-{idx}">
-                        Platzhalter <span class="font-normal lowercase text-muted-foreground/70">— optional, Hilfetext im leeren Feld</span>
-                      </label>
-                      <input
-                        id="ph-{idx}"
-                        maxlength={MAX_PLACEHOLDER}
-                        bind:value={fields[idx]!.placeholder}
-                        class="mt-0.5 block w-full rounded-md border border-border-strong bg-card px-2 py-1.5 text-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
-                        placeholder="z.B. FritzBox-Standard…"
-                      />
-                    </div>
-                  </div>
+                  </li>
+                {/each}
+              </ul>
 
-                  <button
-                    type="button"
-                    onclick={() => removeField(idx)}
-                    class="rounded p-1 text-muted-foreground/70 hover:bg-danger/20 hover:text-danger"
-                    title="Feld entfernen"
-                    aria-label="Feld entfernen"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
-                </div>
-              </li>
-            {/each}
-          </ul>
-
-          <div class="mt-3 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onclick={() => addField('text')}
-              disabled={fields.length >= MAX_FIELDS}
-              class="inline-flex items-center gap-1 rounded-md border border-border-strong bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-background disabled:opacity-50"
-            >
-              + Text
-            </button>
-            <button
-              type="button"
-              onclick={() => addField('password')}
-              disabled={fields.length >= MAX_FIELDS}
-              class="inline-flex items-center gap-1 rounded-md border border-border-strong bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-background disabled:opacity-50"
-            >
-              + Passwort
-            </button>
-            <button
-              type="button"
-              onclick={() => addField('textarea')}
-              disabled={fields.length >= MAX_FIELDS}
-              class="inline-flex items-center gap-1 rounded-md border border-border-strong bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-background disabled:opacity-50"
-            >
-              + Mehrzeilig
-            </button>
-          </div>
-          </div>
+              <div class="mt-3 grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
+                <button
+                  type="button"
+                  onclick={() => addField('text')}
+                  disabled={fields.length >= MAX_FIELDS}
+                  class="{ghostBtn} px-2 disabled:opacity-50"
+                >
+                  + Text
+                </button>
+                <button
+                  type="button"
+                  onclick={() => addField('password')}
+                  disabled={fields.length >= MAX_FIELDS}
+                  class="{ghostBtn} px-2 disabled:opacity-50"
+                >
+                  + Passwort
+                </button>
+                <button
+                  type="button"
+                  onclick={() => addField('textarea')}
+                  disabled={fields.length >= MAX_FIELDS}
+                  class="{ghostBtn} px-2 disabled:opacity-50"
+                >
+                  + Mehrzeilig
+                </button>
+              </div>
+            </div>
           {/if}
         </div>
 
         {#if error}
-          <div class="rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
+          <div role="alert" class="rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
             {error}
           </div>
         {/if}
 
-        <div class="flex items-center gap-3 border-t border-border pt-4">
+        <div class="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:gap-3">
+          <a href="/admin" class="inline-flex min-h-11 items-center justify-center text-sm text-muted-foreground hover:text-foreground sm:px-2">
+            Abbrechen
+          </a>
           <button
             type="submit"
             disabled={submitting || !description.trim()}
-            class="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm font-medium text-background shadow-sm hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            class="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-lg bg-accent px-5 text-base font-medium text-background shadow-sm hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 sm:order-first sm:min-h-11 sm:text-sm"
           >
             {#if submitting}
-              <svg class="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="12" y1="2" x2="12" y2="6" />
-                <line x1="12" y1="18" x2="12" y2="22" />
-                <line x1="4.93" y1="4.93" x2="7.76" y2="7.76" />
-                <line x1="16.24" y1="16.24" x2="19.07" y2="19.07" />
-                <line x1="2" y1="12" x2="6" y2="12" />
-                <line x1="18" y1="12" x2="22" y2="12" />
-                <line x1="4.93" y1="19.07" x2="7.76" y2="16.24" />
-                <line x1="16.24" y1="7.76" x2="19.07" y2="4.93" />
-              </svg>
+              <Icon name="refresh-cw" size={16} class="animate-spin" />
               Wird angelegt …
             {:else}
               Request anlegen
             {/if}
           </button>
-          <a href="/admin" class="text-sm text-muted-foreground hover:text-foreground">Abbrechen</a>
         </div>
       </form>
     </div>
@@ -477,12 +491,14 @@
         { n: 2, t: 'Link teilen', d: 'Der Kunde öffnet ihn und gibt das Geheimnis ein.' },
         { n: 3, t: 'Einmalig abrufen', d: 'Du entschlüsselst lokal. Der Server löscht den Chiffretext.' }
       ] as step (step.n)}
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="grid h-6 w-6 place-items-center rounded-full bg-accent text-xs font-semibold text-background">
+        <div class="flex gap-3 rounded-lg border border-border bg-card p-3 sm:block">
+          <div class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent text-xs font-semibold text-background">
             {step.n}
           </div>
-          <div class="mt-2 text-sm font-medium text-foreground">{step.t}</div>
-          <div class="mt-0.5 text-xs text-muted-foreground">{step.d}</div>
+          <div>
+            <div class="text-sm font-medium text-foreground sm:mt-2">{step.t}</div>
+            <div class="mt-0.5 text-xs text-muted-foreground">{step.d}</div>
+          </div>
         </div>
       {/each}
     </div>

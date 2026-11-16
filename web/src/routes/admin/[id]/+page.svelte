@@ -20,6 +20,7 @@
 
   let request = $state<AdminRequestSummary | null>(null);
   let loading = $state(true);
+  let reloading = $state(false);
   let error = $state<string | null>(null);
 
   let decrypted = $state<string | null>(null);
@@ -50,7 +51,6 @@
   }
 
   async function load() {
-    loading = true;
     error = null;
     try {
       request = await adminApi.get(id);
@@ -59,6 +59,15 @@
     } finally {
       loading = false;
     }
+  }
+
+  // Pull-to-refresh replacement: a reload in the browser would drop the
+  // in-memory master key, so offer an explicit, in-app refresh.
+  async function reload() {
+    if (reloading) return;
+    reloading = true;
+    await load();
+    reloading = false;
   }
 
   onMount(load);
@@ -75,10 +84,7 @@
     decryptedFields = null;
     try {
       const payload = await adminApi.retrieve(id);
-      const key = await session.unwrapRequestKey(
-        payload.wrapped_key_b64,
-        payload.wrap_iv_b64
-      );
+      const key = await session.unwrapRequestKey(payload.wrapped_key_b64, payload.wrap_iv_b64);
       const plaintext = await decrypt(payload.ciphertext_b64, payload.iv_b64, key);
       decrypted = plaintext;
 
@@ -159,17 +165,30 @@
     }
     return out;
   }
+
+  const btn =
+    'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg px-4 text-sm font-medium';
 </script>
 
 <svelte:head><title>GoGrab — Request</title></svelte:head>
 
-<div class="mx-auto max-w-2xl px-6 py-8">
-  <a href="/admin" class="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="15 18 9 12 15 6" />
-    </svg>
-    Zurück zur Liste
-  </a>
+<div class="mx-auto max-w-2xl px-4 py-4 sm:px-6 sm:py-8">
+  <div class="mb-3 flex items-center justify-between sm:mb-4">
+    <a href="/admin" class="-ml-2 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm text-muted-foreground hover:text-foreground">
+      <Icon name="chevron-left" size={16} />
+      Zurück
+    </a>
+    <button
+      type="button"
+      onclick={reload}
+      disabled={reloading}
+      class="grid h-11 w-11 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+      aria-label="Neu laden"
+      title="Neu laden"
+    >
+      <Icon name="refresh-cw" size={18} class={reloading ? 'animate-spin' : ''} />
+    </button>
+  </div>
 
   {#if loading}
     <div class="h-40 animate-pulse rounded-lg border border-border bg-card"></div>
@@ -179,50 +198,55 @@
     </div>
   {:else if request}
     <div class="rounded-xl border border-border bg-card shadow-sm">
-      <div class="border-b border-border px-6 py-5">
-        <div class="flex items-start justify-between gap-3">
-          <h1 class="text-lg font-semibold text-foreground">{request.description}</h1>
+      <div class="border-b border-border px-4 py-4 sm:px-6 sm:py-5">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <h1 class="min-w-0 break-words text-lg font-semibold text-foreground">{request.description}</h1>
           <span class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ring-1 {statusBadge[request.status as Status]}">
             {statusLabel[request.status as Status]}
           </span>
         </div>
-        <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+        <!-- Relative and absolute time shown together: no hover on touch. -->
+        <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm sm:text-xs">
           <dt class="text-muted-foreground">Angelegt</dt>
-          <dd class="text-foreground" title={absoluteTime(request.created_at)}>
+          <dd class="text-foreground">
             {relativeTime(request.created_at)}
+            <span class="text-muted-foreground"> · {absoluteTime(request.created_at)}</span>
           </dd>
           <dt class="text-muted-foreground">Läuft ab</dt>
-          <dd class="text-foreground" title={absoluteTime(request.expires_at)}>
+          <dd class="text-foreground">
             {relativeTime(request.expires_at)}
+            <span class="text-muted-foreground"> · {absoluteTime(request.expires_at)}</span>
           </dd>
           {#if request.submitted_at}
             <dt class="text-muted-foreground">Eingereicht</dt>
-            <dd class="text-foreground" title={absoluteTime(request.submitted_at)}>
+            <dd class="text-foreground">
               {relativeTime(request.submitted_at)}
+              <span class="text-muted-foreground"> · {absoluteTime(request.submitted_at)}</span>
             </dd>
           {/if}
           {#if request.retrieved_at}
             <dt class="text-muted-foreground">Abgerufen</dt>
-            <dd class="text-foreground" title={absoluteTime(request.retrieved_at)}>
+            <dd class="text-foreground">
               {relativeTime(request.retrieved_at)}
+              <span class="text-muted-foreground"> · {absoluteTime(request.retrieved_at)}</span>
             </dd>
           {/if}
           {#if request.view_count != null && request.view_count > 0}
-            <dt class="text-muted-foreground">Link geöffnet</dt>
+            <dt class="text-muted-foreground">Geöffnet</dt>
             <dd class="text-foreground">
-              {request.view_count}× vom Kunden{#if request.status === 'pending' && !request.submitted_at}<span class="ml-1 text-warning">— aber noch keine Einreichung</span>{/if}
+              {request.view_count}× vom Kunden{#if request.status === 'pending' && !request.submitted_at}<span class="ml-1 text-warning">— noch keine Einreichung</span>{/if}
             </dd>
           {/if}
         </dl>
       </div>
 
-      <div class="border-b border-border px-6 py-4">
+      <div class="border-b border-border px-4 py-4 sm:px-6">
         <ol class="space-y-2">
           {#each timelineState(request) as t (t.step)}
             <li class="flex items-center gap-3 text-sm">
               {#if t.state === 'done'}
                 <span class="grid h-5 w-5 place-items-center rounded-full bg-success text-background">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                  <Icon name="check" size={12} strokeWidth={3} />
                 </span>
                 <span class="text-foreground">{t.step}</span>
               {:else if t.state === 'current'}
@@ -239,12 +263,12 @@
         </ol>
       </div>
 
-      <div class="p-6">
+      <div class="p-4 sm:p-6">
         {#if request.status === 'pending'}
-          <div class="rounded-md border border-border bg-background p-4 text-sm">
+          <div class="rounded-lg border border-border bg-background p-4 text-sm">
             <p class="font-medium text-foreground">Wartet auf den Kunden</p>
             <p class="mt-1 text-muted-foreground">
-              Sobald der Kunde einreicht, kannst du das Geheimnis hier mit einem Klick abrufen.
+              Sobald der Kunde einreicht, tippe oben auf <span class="whitespace-nowrap">„Neu laden“</span> und rufe das Geheimnis hier ab.
             </p>
 
             {#if cachedShareUrl}
@@ -253,12 +277,9 @@
                   <button
                     type="button"
                     onclick={() => (shareUrlVisible = true)}
-                    class="inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-background"
+                    class="{btn} w-full border border-border-strong bg-card text-foreground hover:bg-background sm:w-auto"
                   >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                    </svg>
+                    <Icon name="link" size={16} />
                     Share-URL nochmal anzeigen
                   </button>
                 {:else}
@@ -266,35 +287,30 @@
                     <textarea
                       readonly
                       rows="3"
-                      class="w-full break-all rounded-md border border-border-strong bg-card p-2 font-mono text-xs text-foreground"
+                      aria-label="Share-URL"
+                      class="w-full resize-none break-all rounded-lg border border-border-strong bg-card p-2 font-mono text-xs text-foreground"
                       >{cachedShareUrl}</textarea
                     >
-                    <div class="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onclick={copyShareUrl}
-                        class="inline-flex items-center gap-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-background hover:bg-accent-hover"
-                      >
-                        <Icon name={shareUrlCopied ? 'check' : 'copy'} size={12} />
+                    <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+                      <button type="button" onclick={copyShareUrl} class="{btn} bg-accent text-background hover:bg-accent-hover">
+                        <Icon name={shareUrlCopied ? 'check' : 'copy'} size={16} />
                         <span>{shareUrlCopied ? 'Kopiert' : 'Kopieren'}</span>
                       </button>
-                      <a
-                        href={mailtoShare()}
-                        class="rounded-md border border-border-strong bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-background"
-                      >
-                        Per Mail senden
+                      <a href={mailtoShare()} class="{btn} border border-border-strong bg-card text-foreground hover:bg-background">
+                        <Icon name="mail" size={16} />
+                        Mail
                       </a>
                       <button
                         type="button"
                         onclick={() => (shareUrlVisible = false)}
-                        class="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                        class="{btn} col-span-2 text-muted-foreground hover:bg-muted hover:text-foreground"
                       >
                         Verbergen
                       </button>
                     </div>
-                    <p class="text-[11px] text-muted-foreground">
+                    <p class="text-xs text-muted-foreground">
                       Hinweis: dieser Link existiert nur im Speicher dieses Tabs. Wenn du das Tab
-                      schließt, ist er weg — dann musst du den Request canceln und neu anlegen.
+                      schließt, ist er weg — dann musst du den Request löschen und neu anlegen.
                     </p>
                   </div>
                 {/if}
@@ -304,40 +320,37 @@
             <button
               type="button"
               onclick={cancel}
-              class="mt-3 inline-flex items-center gap-1.5 rounded-md border border-danger/30 bg-card px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/10"
+              class="{btn} mt-3 w-full border border-danger/30 bg-card text-danger hover:bg-danger/10 sm:w-auto"
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="3 6 5 6 21 6" />
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-              </svg>
+              <Icon name="trash-2" size={16} />
               Request löschen
             </button>
           </div>
         {:else if request.status === 'submitted'}
           <div>
             <h2 class="text-sm font-semibold text-foreground">Geheimnis abrufen</h2>
-            <p class="mt-1 text-xs text-muted-foreground">
-              Ein Klick — deine entsperrte Session entwrappt den Schlüssel und entschlüsselt lokal.
+            <p class="mt-1 text-sm text-muted-foreground sm:text-xs">
+              Ein Tipp — deine entsperrte Session entwrappt den Schlüssel und entschlüsselt lokal.
               Der Server löscht den Chiffretext nach diesem Aufruf.
             </p>
             {#if decryptError}
-              <p class="mt-3 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">{decryptError}</p>
+              <p role="alert" class="mt-3 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">{decryptError}</p>
             {/if}
             <button
               type="button"
               onclick={reveal}
               disabled={decrypting || !session.isUnlocked}
-              class="mt-3 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm font-medium text-background shadow-sm hover:bg-accent-hover disabled:opacity-50"
+              class="mt-4 inline-flex min-h-12 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-4 text-base font-medium text-background shadow-sm hover:bg-accent-hover disabled:opacity-50 sm:min-h-11 sm:w-auto sm:text-sm"
             >
               {decrypting ? 'Entschlüssele …' : 'Abrufen & entschlüsseln'}
             </button>
           </div>
         {:else if request.status === 'expired'}
-          <div class="rounded-md border border-danger/30 bg-danger/10 p-4 text-sm text-danger">
+          <div class="rounded-lg border border-danger/30 bg-danger/10 p-4 text-sm text-danger">
             Dieser Request ist abgelaufen, ohne dass der Kunde eingereicht hat.
           </div>
         {:else if request.status === 'retrieved'}
-          <div class="rounded-md border border-border bg-background p-4 text-sm text-foreground">
+          <div class="rounded-lg border border-border bg-background p-4 text-sm text-foreground">
             Das Geheimnis wurde bereits abgerufen und auf dem Server gelöscht. Es ist nicht erneut abrufbar.
           </div>
         {/if}
@@ -346,44 +359,41 @@
 
     {#if decryptedFields !== null}
       <div class="mt-4 rounded-xl border border-success/30 bg-card shadow-sm">
-        <div class="flex items-center justify-between gap-3 border-b border-success/30 bg-success/10 px-6 py-3">
-          <div class="flex items-center gap-2">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="text-success">
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-            <h2 class="text-sm font-semibold text-success">Entschlüsselte Werte</h2>
-          </div>
+        <div class="flex items-center gap-2 border-b border-success/30 bg-success/10 px-4 py-3 sm:px-6">
+          <Icon name="check" size={16} strokeWidth={2.5} class="text-success" />
+          <h2 class="text-sm font-semibold text-success">Entschlüsselte Werte</h2>
         </div>
         <ul class="divide-y divide-border">
           {#each decryptedFields as { field, value } (field.id)}
-            <li class="px-6 py-4">
+            <li class="px-4 py-3 sm:px-6 sm:py-4">
               <div class="mb-1 flex items-center justify-between gap-2">
-                <span class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{field.label}</span>
-                <div class="flex items-center gap-1">
+                <span class="min-w-0 truncate text-xs font-medium uppercase tracking-wide text-muted-foreground">{field.label}</span>
+                <div class="flex shrink-0 items-center gap-1">
                   {#if field.type === 'password'}
                     <button
                       type="button"
                       onclick={() => toggleReveal(field.id)}
-                      class="inline-flex items-center rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                      class="grid h-11 w-11 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
                       title={revealed[field.id] ? 'Verbergen' : 'Anzeigen'}
                       aria-label={revealed[field.id] ? 'Verbergen' : 'Anzeigen'}
                     >
-                      <Icon name={revealed[field.id] ? 'eye-off' : 'eye'} size={14} />
+                      <Icon name={revealed[field.id] ? 'eye-off' : 'eye'} size={18} />
                     </button>
                   {/if}
                   <button
                     type="button"
                     onclick={() => copyFieldValue(field.id, value)}
-                    class="inline-flex items-center gap-1 rounded-md bg-success px-2 py-0.5 text-xs font-medium text-background hover:bg-success"
+                    class="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-success px-3 text-sm font-medium text-background hover:bg-success/90"
+                    aria-label="{field.label} kopieren"
                   >
-                    <Icon name={copiedField === field.id ? 'check' : 'copy'} size={12} />
+                    <Icon name={copiedField === field.id ? 'check' : 'copy'} size={16} />
                     <span>{copiedField === field.id ? 'Kopiert' : 'Kopieren'}</span>
                   </button>
                 </div>
               </div>
               {#if field.type === 'password' && !revealed[field.id]}
                 <div class="font-mono text-sm tracking-widest text-foreground">
-                  {'•'.repeat(Math.min(value.length, 40))}
+                  {'•'.repeat(Math.min(value.length, 24))}
                 </div>
               {:else if field.type === 'textarea'}
                 <pre class="whitespace-pre-wrap break-words rounded-md bg-background p-2 font-mono text-sm text-foreground">{value}</pre>
@@ -393,7 +403,7 @@
             </li>
           {/each}
         </ul>
-        <p class="border-t border-success/30 px-6 py-2 text-xs text-success">
+        <p class="border-t border-success/30 px-4 py-2 text-xs text-success sm:px-6">
           Kopiere die Werte oder schließe das Tab, wenn du fertig bist. Der Server hat keinen Zugriff mehr darauf.
         </p>
       </div>

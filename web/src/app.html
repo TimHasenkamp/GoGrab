@@ -3,9 +3,18 @@
   <head>
     <meta charset="utf-8" />
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="robots" content="noindex" />
     <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0a0a0f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="GoGrab" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="%sveltekit.assets%/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="%sveltekit.assets%/apple-touch-icon.png" />
     <title>GoGrab</title>
     <script>
       // Apply the stored theme (or prefers-color-scheme fallback) before
@@ -26,7 +35,7 @@
     </script>
     %sveltekit.head%
   </head>
-  <body data-sveltekit-preload-data="hover" style="margin:0;font-family:Geist,ui-sans-serif,system-ui,sans-serif;">
+  <body data-sveltekit-preload-data="tap" style="margin:0;font-family:Geist,ui-sans-serif,system-ui,sans-serif;">
     <div style="display: contents">%sveltekit.body%</div>
   </body>
 </html>

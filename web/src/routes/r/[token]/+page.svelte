@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { page } from '$app/stores';
   import { publicApi, type PublicMeta, type ApiError } from '$lib/api';
   import { importKeyB64url, encrypt } from '$lib/crypto';
@@ -128,6 +128,41 @@
     confirmOpen = true;
   }
 
+  // Confirm sheet: move focus to the safe "back" action, lock page scroll
+  // behind it (iOS otherwise scrolls the page under the sheet).
+  let backBtn = $state<HTMLButtonElement | null>(null);
+  $effect(() => {
+    if (!confirmOpen) return;
+    const root = document.documentElement;
+    const prev = root.style.overflow;
+    root.style.overflow = 'hidden';
+    void tick().then(() => backBtn?.focus());
+    return () => {
+      root.style.overflow = prev;
+    };
+  });
+
+  function closeConfirm() {
+    if (!submitting) confirmOpen = false;
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (confirmOpen && e.key === 'Escape') {
+      e.preventDefault();
+      closeConfirm();
+    }
+  }
+
+  // Split a translation around {brand} so the operator-controlled name is
+  // rendered as text — never through {@html}.
+  const BRAND = '\u0000';
+  // Safari honours autocorrect on <textarea>; Svelte's types only list it for <input>.
+  const safariNoAutocorrect = { autocorrect: 'off' } as Record<string, string>;
+
+  function brandParts(key: string): string[] {
+    return t(key, { brand: BRAND }).split(BRAND);
+  }
+
   async function reallySubmit() {
     if (!canSubmit) return;
     submitting = true;
@@ -145,6 +180,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={onKey} />
 
 <svelte:head>
   <title>{t('page.title', { brand: meta?.branding.name ?? 'GoGrab' })}</title>
@@ -224,6 +261,10 @@
                 id="f-{f.id}"
                 required
                 rows="4"
+                autocomplete="off"
+                autocapitalize="none"
+                {...safariNoAutocorrect}
+                spellcheck="false"
                 maxlength="32000"
                 bind:value={values[f.id]}
                 placeholder={f.placeholder || ''}
@@ -233,6 +274,10 @@
                 id="f-{f.id}"
                 type="text"
                 required
+                autocomplete="off"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
                 maxlength="1000"
                 bind:value={values[f.id]}
                 placeholder={f.placeholder || ''}
@@ -243,6 +288,10 @@
                   id="f-{f.id}"
                   type={pwReveal[f.id] ? 'text' : 'password'}
                   required
+                  autocomplete="new-password"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  spellcheck="false"
                   maxlength="1000"
                   bind:value={values[f.id]}
                   placeholder={f.placeholder || t('pw.placeholder')}
@@ -341,11 +390,23 @@
   {/if}
 
   {#if confirmOpen && meta}
-    <div class="modal-backdrop" role="dialog" aria-modal="true">
+    {@const lead = brandParts('confirm.lead')}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-title"
+      tabindex="-1"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) closeConfirm();
+      }}
+    >
       <div class="modal">
-        <h2 class="modal-title">{t('confirm.title')}</h2>
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <h2 class="modal-title" id="confirm-title">{t('confirm.title')}</h2>
         <p class="modal-lead">
-          {@html t('confirm.lead', { brand: `<strong>${meta.branding.name}</strong>` })}
+          {#each lead as part, i (i)}{part}{#if i < lead.length - 1}<strong>{meta.branding.name}</strong>{/if}{/each}
         </p>
         <ul class="modal-fields">
           {#each schema as f (f.id)}
@@ -364,7 +425,7 @@
         <p class="modal-note">{t('confirm.note', { brand: meta.branding.name })}</p>
         {#if submitError}<p class="error-text">{submitError}</p>{/if}
         <div class="modal-actions">
-          <button type="button" class="btn-secondary" onclick={() => (confirmOpen = false)} disabled={submitting}>
+          <button bind:this={backBtn} type="button" class="btn-secondary" onclick={closeConfirm} disabled={submitting}>
             {t('confirm.back')}
           </button>
           <button type="button" class="btn-submit modal-confirm" onclick={reallySubmit} disabled={submitting}>
@@ -377,7 +438,8 @@
 
   <footer>
     {#if meta?.branding.name && meta.branding.name !== 'GoGrab'}
-      {@html t('footer.branded', { brand: meta.branding.name }).replace('GoGrab', '<strong>GoGrab</strong>')}
+      {@const parts = brandParts('footer.branded')}
+      {#each parts as part, i (i)}{#each part.split('GoGrab') as seg, j (j)}{#if j > 0}<strong>GoGrab</strong>{/if}{seg}{/each}{#if i < parts.length - 1}{meta.branding.name}{/if}{/each}
     {:else}
       {t('footer.unbranded')}
     {/if}
@@ -435,13 +497,32 @@
   .wrap {
     max-width: 32rem;
     margin: 0 auto;
-    padding: 2rem 1rem 4rem;
+    padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+      calc(3rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  }
+  @media (min-width: 40rem) {
+    .wrap {
+      padding-top: 2rem;
+    }
+  }
+  /* 44×44 minimum for everything tappable (Apple HIG / WCAG 2.5.5) */
+  button {
+    font: inherit;
+  }
+  button,
+  summary {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
   .brand {
     display: flex;
     align-items: center;
     gap: 0.6rem;
-    margin: 0 0 1.5rem;
+    margin: 0 0 1.25rem;
+  }
+  .brand h1 {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .brand-logo {
     height: 1.75rem;
@@ -467,15 +548,16 @@
     justify-content: center;
   }
   .lang-switch {
-    padding: 0.15rem 0.6rem;
-    font-size: 0.7rem;
+    min-width: 2.75rem;
+    height: 2.75rem;
+    padding: 0 0.9rem;
+    font-size: 0.75rem;
     font-weight: 600;
     letter-spacing: 0.05em;
   }
   .icon-pill {
-    padding: 0.25rem;
-    width: 1.6rem;
-    height: 1.6rem;
+    width: 2.75rem;
+    height: 2.75rem;
   }
   .lang-switch:hover,
   .icon-pill:hover {
@@ -526,11 +608,13 @@
   textarea {
     width: 100%;
     box-sizing: border-box;
-    padding: 0.55rem 0.6rem;
+    min-height: 2.75rem;
+    padding: 0.6rem 0.75rem;
     border: 1px solid var(--c-border-strong);
-    border-radius: 6px;
+    border-radius: 8px;
     font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.875rem;
+    /* 16px: anything smaller makes iOS Safari zoom into the field */
+    font-size: 1rem;
     background: var(--c-bg);
     color: var(--c-fg);
   }
@@ -556,23 +640,29 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    min-width: 2.75rem;
     padding: 0 0.6rem;
-    border-radius: 6px;
+    border-radius: 8px;
   }
   .icon-btn:hover { color: var(--c-accent); border-color: var(--c-accent); }
 
   .pw-actions {
-    display: flex;
-    gap: 0.4rem;
-    margin-top: 0.45rem;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+  }
+  .pw-actions .btn-secondary {
+    justify-content: center;
   }
   .btn-secondary {
     background: transparent;
     border: 1px solid var(--c-border-strong);
     color: var(--c-fg);
-    padding: 0.35rem 0.65rem;
-    border-radius: 6px;
-    font-size: 0.8125rem;
+    min-height: 2.75rem;
+    padding: 0 0.9rem;
+    border-radius: 8px;
+    font-size: 0.875rem;
     cursor: pointer;
   }
   .inline-icon-btn {
@@ -585,20 +675,21 @@
 
   .strength {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.6rem;
+    gap: 0.35rem 0.6rem;
     margin-top: 0.55rem;
     font-size: 0.75rem;
   }
   .strength-bar {
-    flex: 1;
+    flex: 1 1 8rem;
     height: 5px;
     background: var(--c-border);
     border-radius: 3px;
     overflow: hidden;
   }
   .strength-fill { height: 100%; transition: width 0.2s, background 0.2s; }
-  .strength-label { font-weight: 500; min-width: 8rem; text-align: right; font-variant-numeric: tabular-nums; }
+  .strength-label { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
 
   .opts {
     margin-top: 0.45rem;
@@ -608,7 +699,10 @@
     cursor: pointer;
     color: var(--c-muted);
     user-select: none;
-    padding: 0.25rem 0;
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    font-size: 0.875rem;
   }
   .opts > summary:hover { color: var(--c-fg); }
   .opts-row {
@@ -619,18 +713,20 @@
     flex-wrap: wrap;
   }
   .opts-label {
-    width: 6rem;
+    width: 5rem;
     color: var(--c-muted);
     font-weight: 500;
   }
-  .chips { display: flex; gap: 0.25rem; }
+  .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .chip {
     background: transparent;
     border: 1px solid var(--c-border-strong);
     color: var(--c-muted);
-    padding: 0.2rem 0.55rem;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    padding: 0 0.8rem;
     border-radius: 999px;
-    font-size: 0.75rem;
+    font-size: 0.875rem;
     cursor: pointer;
   }
   .chip:hover { border-color: var(--c-accent); color: var(--c-fg); }
@@ -653,16 +749,19 @@
   .confirm {
     display: flex;
     align-items: center;
-    gap: 0.45rem;
-    margin-top: 0.55rem;
-    font-size: 0.8125rem;
+    gap: 0.6rem;
+    min-height: 2.75rem;
+    margin-top: 0.4rem;
+    font-size: 0.875rem;
     color: var(--c-fg);
     font-weight: 400;
     cursor: pointer;
   }
   .confirm input {
-    width: 0.95rem;
-    height: 0.95rem;
+    flex: none;
+    width: 1.35rem;
+    height: 1.35rem;
+    margin: 0;
     accent-color: var(--c-accent);
   }
 
@@ -671,11 +770,12 @@
     background: var(--brand-color, var(--c-accent));
     color: var(--c-bg);
     border: none;
+    min-height: 3rem;
     padding: 0.7rem 1rem;
-    border-radius: 6px;
+    border-radius: 10px;
     font-weight: 600;
     cursor: pointer;
-    font-size: 0.9375rem;
+    font-size: 1rem;
     width: 100%;
     transition: box-shadow 0.15s, background 0.15s;
   }
@@ -711,29 +811,57 @@
     color: var(--c-muted);
     text-align: center;
   }
-  /* :global() because @html-injected children aren't visible to scoped CSS */
-  footer :global(strong) { color: var(--c-fg); }
+  footer strong { color: var(--c-fg); }
 
+  /* Bottom sheet on phones (thumb zone, clears the home indicator),
+     centred dialog from 40rem up. dvh, not vh: iOS's collapsing URL bar
+     would otherwise cut off the actions. */
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(10, 10, 15, 0.75);
+    background: var(--c-backdrop);
     backdrop-filter: blur(4px);
-    display: grid;
-    place-items: center;
-    padding: 1rem;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
     z-index: 50;
+    overscroll-behavior: contain;
   }
   .modal {
     background: var(--c-card);
     border: 1px solid var(--c-border);
-    border-radius: 12px;
-    max-width: 26rem;
+    border-bottom: none;
+    border-radius: 16px 16px 0 0;
     width: 100%;
-    padding: 1.25rem;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-    max-height: 90vh;
+    box-sizing: border-box;
+    padding: 0.75rem 1.25rem max(1.25rem, env(safe-area-inset-bottom));
+    box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.35);
+    max-height: 88dvh;
     overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .sheet-handle {
+    width: 2.5rem;
+    height: 0.25rem;
+    border-radius: 999px;
+    background: var(--c-border-strong);
+    margin: 0 auto 0.85rem;
+  }
+  @media (min-width: 40rem) {
+    .modal-backdrop {
+      align-items: center;
+      padding: 1rem;
+    }
+    .modal {
+      max-width: 26rem;
+      border-bottom: 1px solid var(--c-border);
+      border-radius: 12px;
+      padding: 1.25rem;
+      max-height: 90dvh;
+    }
+    .sheet-handle {
+      display: none;
+    }
   }
   .modal-title {
     font-size: 1rem;
@@ -747,7 +875,7 @@
     color: var(--c-muted);
     margin: 0 0 0.75rem;
   }
-  .modal-lead :global(strong) { color: var(--c-fg); }
+  .modal-lead strong { color: var(--c-fg); }
   .modal-fields {
     list-style: none;
     padding: 0;
@@ -758,8 +886,8 @@
   }
   .modal-fields li {
     display: grid;
-    grid-template-columns: minmax(7rem, auto) 1fr;
-    gap: 0.75rem;
+    grid-template-columns: 1fr;
+    gap: 0.1rem;
     padding: 0.5rem 0.75rem;
     font-size: 0.8125rem;
     background: var(--c-bg);
@@ -790,6 +918,10 @@
     margin-top: 0;
   }
   @media (min-width: 28rem) {
+    .modal-fields li {
+      grid-template-columns: minmax(7rem, auto) 1fr;
+      gap: 0.75rem;
+    }
     .modal-actions {
       flex-direction: row-reverse;
       justify-content: flex-start;

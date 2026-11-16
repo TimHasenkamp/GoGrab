@@ -8,7 +8,7 @@
   import { authenticate } from '$lib/webauthn';
   import Toaster from '$lib/Toaster.svelte';
   import ConfirmDialog from '$lib/ConfirmDialog.svelte';
-  import Icon from '$lib/Icon.svelte';
+  import Icon, { type IconName } from '$lib/Icon.svelte';
   import { theme } from '$lib/theme.svelte';
 
   let { children } = $props();
@@ -23,7 +23,20 @@
   // they must NOT go through the session-required bootstrap below or we'd
   // loop redirecting an unauthenticated visitor straight back to /admin/login.
   const isAuthPage = $derived(path === '/admin/login' || path === '/admin/signup');
-  const isList = $derived(path === '/admin');
+
+  const tabs: { href: string; label: string; icon: IconName; primary: boolean }[] = [
+    { href: '/admin', label: 'Requests', icon: 'list', primary: false },
+    { href: '/admin/new', label: 'Neu', icon: 'plus', primary: true },
+    { href: '/admin/audit', label: 'Audit', icon: 'activity', primary: false },
+    { href: '/admin/security', label: 'Security', icon: 'shield', primary: false }
+  ];
+
+  // "/admin" stays active for the list and for request detail pages.
+  const sections = ['/admin/new', '/admin/audit', '/admin/security'];
+  function isActive(href: string): boolean {
+    if (href === '/admin') return !sections.some((s) => path === s || path.startsWith(s + '/'));
+    return path === href || path.startsWith(href + '/');
+  }
 
   onMount(async () => {
     if (isAuthPage) {
@@ -92,13 +105,17 @@
   }
 </script>
 
-<div class="min-h-screen bg-background text-foreground">
+<div class="min-h-dvh bg-background text-foreground">
   {#if isAuthPage}
     {@render children?.()}
   {:else}
-    <header class="sticky top-0 z-10 border-b border-border bg-background/80 backdrop-blur">
-      <div class="mx-auto flex max-w-5xl items-center justify-between px-6 py-3">
-        <a href="/admin" class="flex items-center gap-2.5 text-foreground">
+    <header
+      class="sticky top-0 z-20 border-b border-border bg-background/85 pt-[env(safe-area-inset-top)] backdrop-blur"
+    >
+      <div
+        class="mx-auto flex max-w-5xl items-center justify-between gap-2 py-1 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:px-6 sm:py-2"
+      >
+        <a href="/admin" class="flex min-h-11 items-center gap-2.5 text-foreground">
           <span class="grid h-8 w-8 place-items-center rounded-lg bg-accent text-background shadow-accent-glow">
             <Icon name="lock" size={16} strokeWidth={2.5} />
           </span>
@@ -110,63 +127,64 @@
           </div>
         </a>
 
-        <nav class="flex items-center gap-1">
+        <div class="flex items-center gap-1">
+          {#if session.isUnlocked}
+            <!-- Desktop navigation; on phones the bottom tab bar takes over. -->
+            <nav aria-label="Hauptnavigation" class="mr-2 hidden items-center gap-1 sm:flex">
+              {#each tabs as t (t.href)}
+                {#if t.primary}
+                  <a
+                    href={t.href}
+                    aria-current={isActive(t.href) ? 'page' : undefined}
+                    class="ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-md bg-accent px-3 text-sm font-medium text-background transition hover:bg-accent-hover hover:shadow-accent-glow"
+                  >
+                    <Icon name="plus" size={14} strokeWidth={2.5} />
+                    Neuer Request
+                  </a>
+                {:else}
+                  <a
+                    href={t.href}
+                    aria-current={isActive(t.href) ? 'page' : undefined}
+                    class="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium {isActive(t.href)
+                      ? 'bg-muted text-foreground'
+                      : 'text-muted-foreground hover:text-foreground'}"
+                  >
+                    {t.label}
+                  </a>
+                {/if}
+              {/each}
+            </nav>
+          {/if}
           <button
             type="button"
             onclick={() => theme.toggle()}
-            class="mr-1 inline-flex items-center justify-center rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            class="grid h-11 w-11 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
             title={theme.current === 'dark' ? 'Auf hellen Modus wechseln' : 'Auf dunklen Modus wechseln'}
             aria-label="Theme wechseln"
           >
-            <Icon name={theme.current === 'dark' ? 'sun' : 'moon'} size={16} />
+            <Icon name={theme.current === 'dark' ? 'sun' : 'moon'} size={18} />
           </button>
-          {#if session.isUnlocked}
-            <a
-              href="/admin"
-              class="rounded-md px-3 py-1.5 text-sm font-medium {isList
-                ? 'bg-muted text-foreground'
-                : 'text-muted-foreground hover:text-foreground'}"
-            >
-              Requests
-            </a>
-            <a
-              href="/admin/security"
-              class="rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
-            >
-              Security
-            </a>
-            <a
-              href="/admin/audit"
-              class="rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
-            >
-              Audit
-            </a>
-            <a
-              href="/admin/new"
-              class="ml-2 inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-background transition hover:bg-accent-hover hover:shadow-accent-glow"
-            >
-              <Icon name="plus" size={14} strokeWidth={2.5} />
-              Neuer Request
-            </a>
+          {#if session.username}
             <button
               type="button"
               onclick={logout}
-              class="ml-2 inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:border-border-strong hover:text-foreground"
+              class="inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-md text-muted-foreground hover:bg-muted hover:text-foreground sm:border sm:border-border sm:px-3 sm:text-sm"
               title="Abmelden"
+              aria-label="Abmelden"
             >
-              <Icon name="log-out" size={12} />
-              Logout
+              <Icon name="log-out" size={18} />
+              <span class="hidden sm:inline">Logout</span>
             </button>
           {/if}
-        </nav>
+        </div>
       </div>
     </header>
 
-    <main>
+    <main class={session.isUnlocked ? 'pb-[calc(4.5rem+env(safe-area-inset-bottom))] sm:pb-0' : ''}>
       {#if booting}
         <div class="mx-auto max-w-2xl p-8 text-sm text-muted-foreground">Lade …</div>
       {:else if bootError}
-        <div class="mx-auto max-w-2xl p-8">
+        <div class="mx-auto max-w-2xl p-4 sm:p-8">
           <div class="rounded-lg border border-danger/30 bg-danger/10 p-4 text-sm text-danger">
             {bootError}
           </div>
@@ -174,11 +192,9 @@
       {:else if session.hasCredentials && session.isUnlocked}
         {@render children?.()}
       {:else if session.hasCredentials && !session.isUnlocked}
-        <div class="mx-auto max-w-md px-6 py-12">
+        <div class="mx-auto flex min-h-[70dvh] max-w-md flex-col justify-center px-4 py-8 sm:px-6 sm:py-12">
           <div class="rounded-xl border border-border bg-card p-6 text-center">
-            <div
-              class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-accent/10 text-accent"
-            >
+            <div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-accent/10 text-accent">
               <Icon name="lock" size={22} strokeWidth={1.8} />
             </div>
             <h1 class="text-base font-semibold tracking-tight text-foreground">Session entsperren</h1>
@@ -194,7 +210,7 @@
               type="button"
               onclick={unlock}
               disabled={unlocking}
-              class="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm font-medium text-background transition hover:bg-accent-hover hover:shadow-accent-glow disabled:opacity-50"
+              class="mt-5 inline-flex min-h-12 w-full items-center justify-center gap-1.5 rounded-md bg-accent px-4 text-base font-medium text-background transition hover:bg-accent-hover hover:shadow-accent-glow disabled:opacity-50 sm:w-auto sm:text-sm"
             >
               {unlocking ? 'Warte auf Authenticator …' : 'Entsperren'}
             </button>
@@ -202,6 +218,39 @@
         </div>
       {/if}
     </main>
+
+    {#if session.isUnlocked && !booting}
+      <!-- Phone tab bar: thumb-reachable, clears the home indicator. -->
+      <nav
+        aria-label="Hauptnavigation"
+        class="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] backdrop-blur sm:hidden"
+      >
+        <ul class="grid grid-cols-4">
+          {#each tabs as t (t.href)}
+            <li>
+              <a
+                href={t.href}
+                aria-current={isActive(t.href) ? 'page' : undefined}
+                class="flex h-16 flex-col items-center justify-center gap-1 text-[11px] font-medium {isActive(t.href)
+                  ? 'text-accent'
+                  : 'text-muted-foreground'}"
+              >
+                {#if t.primary}
+                  <span class="grid h-8 w-12 place-items-center rounded-full bg-accent text-background shadow-accent-glow">
+                    <Icon name={t.icon} size={20} strokeWidth={2.5} />
+                  </span>
+                {:else}
+                  <span class="grid h-8 w-12 place-items-center rounded-full {isActive(t.href) ? 'bg-accent/10' : ''}">
+                    <Icon name={t.icon} size={20} />
+                  </span>
+                {/if}
+                {t.label}
+              </a>
+            </li>
+          {/each}
+        </ul>
+      </nav>
+    {/if}
   {/if}
 
   <Toaster />

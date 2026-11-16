@@ -79,32 +79,34 @@
 
 <svelte:head><title>GoGrab — Requests</title></svelte:head>
 
-<div class="mx-auto max-w-5xl px-6 py-8">
-  <div class="mb-6 flex flex-wrap items-start justify-between gap-4">
+<div class="mx-auto max-w-5xl px-4 py-5 sm:px-6 sm:py-8">
+  <div class="mb-5 flex flex-wrap items-start justify-between gap-4 sm:mb-6">
     <div>
-      <h1 class="text-2xl font-semibold tracking-tight text-foreground">
+      <h1 class="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
         Deine Requests<span class="text-accent">.</span>
       </h1>
-      <p class="mt-1 text-sm text-muted-foreground">
+      <p class="mt-1 hidden text-sm text-muted-foreground sm:block">
         Erstelle einen verschlüsselten Link, schicke ihn an deinen Kunden, lese die Antwort einmalig aus.
       </p>
     </div>
     <label class="relative block w-full sm:w-64">
       <span class="sr-only">Suchen</span>
-      <span class="pointer-events-none absolute left-2.5 top-2.5 text-muted-foreground">
+      <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
         <Icon name="search" size={16} />
       </span>
       <input
         type="search"
+        enterkeyhint="search"
+        autocomplete="off"
         placeholder="Beschreibung durchsuchen…"
         value={searchInput}
         oninput={(e) => onSearchInput((e.currentTarget as HTMLInputElement).value)}
-        class="block w-full rounded-md border border-border bg-card pl-8 pr-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+        class="block min-h-11 w-full rounded-lg border border-border bg-card pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
       />
     </label>
   </div>
 
-  <div class="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+  <div class="mb-4 grid grid-cols-2 gap-2 sm:mb-6 sm:grid-cols-4 sm:gap-3">
     {#each [
       { key: 'pending', label: 'Offen' },
       { key: 'submitted', label: 'Bereit' },
@@ -114,6 +116,7 @@
       <button
         type="button"
         onclick={() => (filter = filter === (s.key as Status) ? 'all' : (s.key as Status))}
+        aria-pressed={filter === s.key}
         class="group rounded-lg border bg-card p-3 text-left transition {filter === s.key
           ? 'border-accent shadow-accent-glow'
           : 'border-border hover:border-border-strong'}"
@@ -129,11 +132,12 @@
     {/each}
   </div>
 
-  <div class="mb-4 flex flex-wrap items-center gap-2">
+  <!-- Chips scroll sideways on phones instead of wrapping into a tall block. -->
+  <div class="-mx-4 mb-3 flex items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:mb-4 sm:flex-wrap sm:overflow-visible sm:px-0">
     <button
       type="button"
       onclick={() => (filter = 'all')}
-      class="rounded-full px-3 py-1 text-xs font-medium {filter === 'all'
+      class="min-h-11 shrink-0 rounded-full px-4 text-sm font-medium sm:min-h-9 sm:px-3 sm:text-xs {filter === 'all'
         ? 'bg-accent text-background'
         : 'bg-muted text-muted-foreground hover:text-foreground'}"
     >
@@ -144,7 +148,7 @@
         <button
           type="button"
           onclick={() => (filter = s as Status)}
-          class="rounded-full px-3 py-1 text-xs font-medium {filter === s
+          class="min-h-11 shrink-0 rounded-full px-4 text-sm font-medium sm:min-h-9 sm:px-3 sm:text-xs {filter === s
             ? 'bg-accent text-background'
             : 'bg-muted text-muted-foreground hover:text-foreground'}"
         >
@@ -152,15 +156,16 @@
         </button>
       {/if}
     {/each}
-    <div class="ml-auto">
+    <div class="ml-auto shrink-0">
       <button
         type="button"
         onclick={refresh}
-        class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+        class="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground sm:text-xs"
         title="Neu laden"
+        aria-label="Aktualisieren"
       >
-        <Icon name="refresh-cw" size={12} />
-        <span>Aktualisieren</span>
+        <Icon name="refresh-cw" size={16} />
+        <span class="hidden sm:inline">Aktualisieren</span>
       </button>
     </div>
   </div>
@@ -187,7 +192,7 @@
       </p>
       <a
         href="/admin/new"
-        class="mt-5 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm font-medium text-background transition hover:bg-accent-hover hover:shadow-accent-glow"
+        class="mt-5 inline-flex min-h-11 items-center gap-1.5 rounded-md bg-accent px-4 text-sm font-medium text-background transition hover:bg-accent-hover hover:shadow-accent-glow"
       >
         <Icon name="plus" size={14} strokeWidth={2.5} />
         Ersten Request anlegen
@@ -203,20 +208,21 @@
         <li>
           <a
             href="/admin/{r.id}"
-            class="group flex items-center justify-between gap-4 rounded-lg border border-border bg-card p-4 transition hover:border-accent hover:shadow-accent-glow"
+            class="group flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-4 transition active:bg-muted hover:border-accent hover:shadow-accent-glow sm:gap-4"
           >
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                <span class="inline-block h-2 w-2 shrink-0 rounded-full {statusDot[r.status as Status]}"></span>
-                <h3 class="truncate text-sm font-medium text-foreground">{r.description}</h3>
+              <div class="flex items-start gap-2">
+                <span class="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full {statusDot[r.status as Status]}"></span>
+                <!-- two lines on phones instead of truncating to a few words -->
+                <h3 class="line-clamp-2 text-sm font-medium text-foreground sm:line-clamp-1">{r.description}</h3>
               </div>
-              <p class="mt-1 ml-4 truncate text-xs text-muted-foreground">
+              <p class="ml-4 mt-1 truncate text-xs text-muted-foreground">
                 {statusLine(r)}
-                <span class="mx-1">·</span>
-                <span title={absoluteTime(r.created_at)}>angelegt {relativeTime(r.created_at)}</span>
+                <span class="mx-1 hidden sm:inline">·</span>
+                <span class="hidden sm:inline" title={absoluteTime(r.created_at)}>angelegt {relativeTime(r.created_at)}</span>
               </p>
             </div>
-            <span class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ring-1 {statusBadge[r.status as Status]}">
+            <span class="hidden shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ring-1 sm:inline {statusBadge[r.status as Status]}">
               {statusLabel[r.status as Status]}
             </span>
             <span class="shrink-0 text-muted-foreground group-hover:text-accent">
@@ -228,7 +234,7 @@
     </ul>
 
     {#if total > PAGE_SIZE}
-      <div class="mt-4 flex items-center justify-between text-sm text-muted-foreground">
+      <div class="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
         <span>
           {offset + 1}–{Math.min(offset + requests.length, total)} von {total}
           {#if search}<span class="ml-1 text-muted-foreground/60">(gefiltert)</span>{/if}
@@ -238,7 +244,7 @@
             type="button"
             onclick={() => go(-PAGE_SIZE)}
             disabled={offset === 0}
-            class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground hover:border-border-strong disabled:opacity-40"
+            class="inline-flex min-h-11 items-center gap-1 rounded-md border border-border bg-card px-3 text-sm text-foreground hover:border-border-strong disabled:opacity-40 sm:text-xs"
           >
             <Icon name="chevron-left" size={14} />
             <span>Vor</span>
@@ -248,7 +254,7 @@
             type="button"
             onclick={() => go(PAGE_SIZE)}
             disabled={offset + PAGE_SIZE >= total}
-            class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground hover:border-border-strong disabled:opacity-40"
+            class="inline-flex min-h-11 items-center gap-1 rounded-md border border-border bg-card px-3 text-sm text-foreground hover:border-border-strong disabled:opacity-40 sm:text-xs"
           >
             <span>Weiter</span>
             <Icon name="chevron-right" size={14} />

@@ -115,6 +115,15 @@ export interface AuthStatus {
   username: string;
 }
 
+export interface SignupStatus {
+  /** Whether a new account can be created right now. */
+  available: boolean;
+  /** Every signup needs GOGRAB_SIGNUP_TOKEN (shared as ?invite=…). */
+  invite_required: boolean;
+  /** Fresh instance: the first signup becomes the operator. */
+  bootstrap: boolean;
+}
+
 export interface RegisterBeginResponse {
   options: unknown;
   session_token: string;
@@ -162,7 +171,8 @@ export const authApi = {
 
   // Signup: create an account and register its first authenticator. The
   // server issues a session cookie on a successful finish.
-  signupBegin: (body: { username: string; email: string }) =>
+  signupStatus: () => call<SignupStatus>('GET', '/api/admin/auth/signup/status'),
+  signupBegin: (body: { username: string; email: string; invite_token?: string }) =>
     call<RegisterBeginResponse>('POST', '/api/admin/auth/signup/begin', body),
   signupFinish: (body: {
     username: string;

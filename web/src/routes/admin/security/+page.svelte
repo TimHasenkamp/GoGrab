@@ -88,9 +88,9 @@
 
 <svelte:head><title>GoGrab — Security</title></svelte:head>
 
-<div class="mx-auto max-w-3xl px-6 py-8">
+<div class="mx-auto max-w-3xl px-4 py-5 sm:px-6 sm:py-8">
   <header class="mb-6">
-    <h1 class="text-2xl font-semibold tracking-tight text-foreground">Security</h1>
+    <h1 class="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">Security</h1>
     <p class="mt-1 text-sm text-muted-foreground">
       Verwalte deine WebAuthn-Authenticators. Wir empfehlen mindestens zwei (Primary + Backup im Safe).
     </p>
@@ -98,7 +98,7 @@
 
   <!-- Backup-warning -->
   {#if credentials.length === 1}
-    <div class="mb-6 flex gap-3 rounded-md border border-warning/30 bg-warning/10 p-4">
+    <div role="status" class="mb-6 flex gap-3 rounded-lg border border-warning/30 bg-warning/10 p-4">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="mt-0.5 shrink-0 text-warning">
         <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
         <line x1="12" y1="9" x2="12" y2="13" />
@@ -116,7 +116,7 @@
 
   <!-- Existing credentials -->
   <div class="mb-6 rounded-xl border border-border bg-card shadow-sm">
-    <div class="border-b border-border px-6 py-3 text-sm font-medium text-foreground">
+    <div class="border-b border-border px-4 py-3 text-sm font-medium text-foreground sm:px-6">
       Registrierte Keys ({credentials.length})
     </div>
     {#if loading}
@@ -128,14 +128,14 @@
     {:else}
       <ul class="divide-y divide-border">
         {#each credentials as c (c.id)}
-          <li class="flex items-center justify-between gap-3 px-6 py-3">
+          <li class="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-muted-foreground">
                   <rect x="3" y="11" width="18" height="11" rx="2" />
                   <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                 </svg>
-                <span class="text-sm font-medium text-foreground">{c.label}</span>
+                <span class="min-w-0 break-words text-sm font-medium text-foreground">{c.label}</span>
                 {#if c.transports.length > 0}
                   <span class="text-xs text-muted-foreground">{c.transports.join(', ')}</span>
                 {/if}
@@ -153,7 +153,7 @@
               type="button"
               onclick={() => revoke(c)}
               disabled={credentials.length <= 1}
-              class="rounded-md border border-danger/30 px-2 py-1 text-xs text-danger hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40"
+              class="min-h-11 shrink-0 rounded-lg border border-danger/30 px-3 text-sm text-danger hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40 sm:text-xs"
               title={credentials.length <= 1 ? 'Letzter Key — nicht entfernbar' : 'Diesen Key entfernen'}
             >
               Entfernen
@@ -166,28 +166,30 @@
 
   <!-- Add new credential -->
   <div class="rounded-xl border border-border bg-card shadow-sm">
-    <div class="border-b border-border px-6 py-3">
+    <div class="border-b border-border px-4 py-3 sm:px-6">
       <h2 class="text-sm font-medium text-foreground">Backup-Key hinzufügen</h2>
       <p class="mt-0.5 text-xs text-muted-foreground">
         Tippe den neuen Key an. Dein bestehender Master-Schlüssel wird zusätzlich mit dem PRF dieses Keys
         gewrappt — beide Keys entsperren danach dieselbe Session.
       </p>
     </div>
-    <form onsubmit={addBackup} class="flex items-end gap-2 p-4">
+    <form onsubmit={addBackup} class="flex flex-col gap-3 p-4 sm:flex-row sm:items-end sm:gap-2">
       <div class="flex-1">
         <label for="newlabel" class="block text-xs font-medium text-muted-foreground">Bezeichnung</label>
         <input
           id="newlabel"
           required
           maxlength="64"
+          autocomplete="off"
+          enterkeyhint="done"
           bind:value={label}
-          class="mt-1 block w-full rounded-md border border-border-strong px-3 py-1.5 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+          class="mt-1 block min-h-11 w-full rounded-lg border border-border-strong px-3 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
         />
       </div>
       <button
         type="submit"
         disabled={adding || !session.isUnlocked}
-        class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-background shadow-sm hover:bg-accent-hover disabled:opacity-50"
+        class="min-h-12 rounded-lg bg-accent px-4 text-base font-medium text-background shadow-sm hover:bg-accent-hover disabled:opacity-50 sm:min-h-11 sm:text-sm"
       >
         {adding ? 'Warte auf Key …' : 'Registrieren'}
       </button>
@@ -197,7 +199,7 @@
     {/if}
     {#if !session.isUnlocked}
       <p class="mx-4 mb-4 text-xs text-muted-foreground">
-        Session muss entsperrt sein — Lock-Button oben rechts deaktiviert die Session.
+        Session muss entsperrt sein, um einen weiteren Key hinzuzufügen.
       </p>
     {/if}
   </div>

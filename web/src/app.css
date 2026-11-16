@@ -130,6 +130,43 @@ textarea::placeholder {
   color: var(--muted-foreground);
 }
 
+/* ----------------------------------------------------------------
+   Mobile foundations
+---------------------------------------------------------------- */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+a,
+button,
+summary,
+label,
+select,
+[role='button'],
+[role='switch'] {
+  -webkit-tap-highlight-color: transparent;
+  /* no double-tap-to-zoom delay on buttons and links */
+  touch-action: manipulation;
+}
+/* iOS Safari zooms the page into any form control whose font-size is below
+   16px, and does not zoom back out. One rule here instead of overriding
+   every `text-sm` input individually. */
+@media (max-width: 639px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 .shadow-accent-glow {
   box-shadow: 0 0 0 1px var(--accent-glow), 0 8px 28px -8px var(--accent-glow);
 }

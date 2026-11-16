@@ -51,10 +51,10 @@
 
 <svelte:head><title>GoGrab — Audit</title></svelte:head>
 
-<div class="mx-auto max-w-4xl px-6 py-8">
-  <header class="mb-6 flex items-center justify-between">
+<div class="mx-auto max-w-4xl px-4 py-5 sm:px-6 sm:py-8">
+  <header class="mb-4 flex items-start justify-between gap-3 sm:mb-6">
     <div>
-      <h1 class="text-2xl font-semibold tracking-tight text-foreground">Audit-Log</h1>
+      <h1 class="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">Audit-Log</h1>
       <p class="mt-1 text-sm text-muted-foreground">
         Append-only Spur aller security-relevanten Aktionen. Die letzten {entries.length} Einträge.
       </p>
@@ -62,19 +62,20 @@
     <button
       type="button"
       onclick={refresh}
-      class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+      class="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+      aria-label="Aktualisieren"
     >
-      <Icon name="refresh-cw" size={12} />
-      <span>Aktualisieren</span>
+      <Icon name="refresh-cw" size={16} />
+      <span class="hidden sm:inline">Aktualisieren</span>
     </button>
   </header>
 
   {#if distinctActions.length > 0}
-    <div class="mb-4 flex flex-wrap items-center gap-2">
+    <div class="-mx-4 mb-4 flex items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
       <button
         type="button"
         onclick={() => (filter = 'all')}
-        class="rounded-full px-3 py-1 text-xs font-medium {filter === 'all'
+        class="min-h-11 shrink-0 whitespace-nowrap rounded-full px-4 text-sm font-medium sm:min-h-9 sm:px-3 sm:text-xs {filter === 'all'
           ? 'bg-accent text-background'
           : 'bg-muted text-foreground hover:bg-muted'}"
       >
@@ -84,7 +85,7 @@
         <button
           type="button"
           onclick={() => (filter = a)}
-          class="rounded-full px-3 py-1 text-xs font-medium {filter === a
+          class="min-h-11 shrink-0 whitespace-nowrap rounded-full px-4 text-sm font-medium sm:min-h-9 sm:px-3 sm:text-xs {filter === a
             ? 'bg-accent text-background'
             : 'bg-muted text-foreground hover:bg-muted'}"
         >
@@ -110,10 +111,10 @@
             <span class="mt-1 inline-block h-2 w-2 shrink-0 rounded-full {actionMeta(e.action).dot}"></span>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-3">
-                <span class="font-medium text-foreground">{actionMeta(e.action).label}</span>
-                <span class="text-xs text-muted-foreground" title={absoluteTime(e.occurred_at)}>
+                <span class="min-w-0 font-medium text-foreground">{actionMeta(e.action).label}</span>
+                <time class="shrink-0 text-xs text-muted-foreground" datetime={e.occurred_at} title={absoluteTime(e.occurred_at)}>
                   {relativeTime(e.occurred_at)}
-                </span>
+                </time>
               </div>
               <div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span>{e.actor}</span>
@@ -123,11 +124,15 @@
                 {/if}
                 {#if e.request_id}
                   <span>·</span>
-                  <a href="/admin/{e.request_id}" class="font-mono hover:underline">{e.request_id.slice(0, 8)}…</a>
+                  <!-- 44px hit area without stretching the row: padding + negative margin -->
+                  <a
+                    href="/admin/{e.request_id}"
+                    class="-my-3 inline-flex min-h-11 min-w-11 items-center font-mono text-accent underline-offset-2 hover:underline"
+                  >{e.request_id.slice(0, 8)}…</a>
                 {/if}
                 {#if e.user_agent}
-                  <span>·</span>
-                  <span class="truncate" title={e.user_agent}>{e.user_agent.slice(0, 40)}{e.user_agent.length > 40 ? '…' : ''}</span>
+                  <span class="hidden sm:inline">·</span>
+                  <span class="hidden truncate sm:inline" title={e.user_agent}>{e.user_agent.slice(0, 40)}{e.user_agent.length > 40 ? '…' : ''}</span>
                 {/if}
               </div>
             </div>

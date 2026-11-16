@@ -2,10 +2,11 @@
   import { toast, type ToastItem } from './toast.svelte';
 
   const kindStyle: Record<ToastItem['kind'], string> = {
-    success: 'border-success bg-success/10 text-success',
-    error: 'border-danger bg-danger/10 text-danger',
-    info: 'border-border-strong bg-card text-foreground',
-    warning: 'border-warning bg-warning/10 text-warning'
+    // Opaque card background: toasts float over content and must stay legible.
+    success: 'border-success/50 border-l-success text-success',
+    error: 'border-danger/50 border-l-danger text-danger',
+    info: 'border-border-strong border-l-accent text-foreground',
+    warning: 'border-warning/50 border-l-warning text-warning'
   };
   const kindIcon: Record<ToastItem['kind'], string> = {
     success: 'M20 6 9 17 4 12',
@@ -16,14 +17,14 @@
 </script>
 
 <div
-  class="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4 sm:items-end sm:px-6"
+  class="pointer-events-none fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-50 flex flex-col-reverse items-center gap-2 px-3 sm:bottom-auto sm:top-4 sm:flex-col sm:items-end sm:px-6"
   aria-live="polite"
   aria-atomic="false"
 >
   {#each toast.items as t (t.id)}
     <div
       role="status"
-      class="pointer-events-auto flex w-full max-w-sm items-start gap-2.5 rounded-lg border px-3 py-2.5 shadow-sm {kindStyle[t.kind]}"
+      class="pointer-events-auto flex w-full max-w-sm items-start gap-2.5 rounded-lg border border-l-4 bg-card px-3 py-2.5 shadow-lg {kindStyle[t.kind]}"
     >
       <svg
         width="18"
@@ -42,7 +43,7 @@
       <button
         type="button"
         onclick={() => toast.dismiss(t.id)}
-        class="-mr-1 -mt-1 rounded p-1 text-current/60 hover:bg-black/5"
+        class="-my-2.5 -mr-2 grid h-11 w-11 shrink-0 place-items-center rounded text-current/60 hover:bg-black/5"
         aria-label="Schließen"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
