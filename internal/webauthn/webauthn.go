@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
+	"github.com/google/uuid"
 
 	"github.com/timhasenkamp/gograb/internal/db"
 )
@@ -60,11 +61,15 @@ func (s *Service) WA() *gowebauthn.WebAuthn { return s.wa }
 
 // --- session token codec ---------------------------------------------------
 
-// PackSession encrypts SessionData with AES-256-GCM and returns base64url.
-// The resulting token is opaque, integrity-protected, and round-trips between
-// Begin and Finish without any server-side state.
-func (s *Service) PackSession(sd *gowebauthn.SessionData) (string, error) {
-	plain, err := json.Marshal(sd)
+// sealing purposes; used as GCM additional data so tokens minted for one
+// ceremony type cannot be replayed as another.
+var (
+	aadSession []byte                       // login + add-credential ceremonies (legacy: no AAD)
+	aadSignup  = []byte("gograb/signup/v1") // signup ceremony
+)
+
+func (s *Service) seal(v any, aad []byte) (string, error) {
+	plain, err := json.Marshal(v)
 	if err != nil {
 		return "", fmt.Errorf("marshal session: %w", err)
 	}
@@ -80,39 +85,59 @@ func (s *Service) PackSession(sd *gowebauthn.SessionData) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	sealed := gcm.Seal(nonce, nonce, plain, nil)
-	return base64.RawURLEncoding.EncodeToString(sealed), nil
+	return base64.RawURLEncoding.EncodeToString(gcm.Seal(nonce, nonce, plain, aad)), nil
+}
+
+func (s *Service) open(token string, aad []byte, v any) error {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return fmt.Errorf("decode session: %w", err)
+	}
+	block, err := aes.NewCipher(s.secret)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	ns := gcm.NonceSize()
+	if len(raw) < ns {
+		return fmt.Errorf("session token too short")
+	}
+	plain, err := gcm.Open(nil, raw[:ns], raw[ns:], aad)
+	if err != nil {
+		return fmt.Errorf("session token invalid")
+	}
+	if err := json.Unmarshal(plain, v); err != nil {
+		return fmt.Errorf("unmarshal session: %w", err)
+	}
+	return nil
+}
+
+func checkExpiry(sd *gowebauthn.SessionData) error {
+	if !sd.Expires.IsZero() && time.Now().After(sd.Expires) {
+		return fmt.Errorf("session token expired")
+	}
+	return nil
+}
+
+// PackSession encrypts SessionData with AES-256-GCM and returns base64url.
+// The resulting token is opaque, integrity-protected, and round-trips between
+// Begin and Finish without any server-side state.
+func (s *Service) PackSession(sd *gowebauthn.SessionData) (string, error) {
+	return s.seal(sd, aadSession)
 }
 
 // UnpackSession reverses PackSession. Returns an error if the token was
 // tampered with, malformed, or older than 5 minutes (the ceremony TTL).
 func (s *Service) UnpackSession(token string) (*gowebauthn.SessionData, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil {
-		return nil, fmt.Errorf("decode session: %w", err)
-	}
-	block, err := aes.NewCipher(s.secret)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	ns := gcm.NonceSize()
-	if len(raw) < ns {
-		return nil, fmt.Errorf("session token too short")
-	}
-	plain, err := gcm.Open(nil, raw[:ns], raw[ns:], nil)
-	if err != nil {
-		return nil, fmt.Errorf("session token invalid")
-	}
 	var sd gowebauthn.SessionData
-	if err := json.Unmarshal(plain, &sd); err != nil {
-		return nil, fmt.Errorf("unmarshal session: %w", err)
+	if err := s.open(token, aadSession, &sd); err != nil {
+		return nil, err
 	}
-	if !sd.Expires.IsZero() && time.Now().After(sd.Expires) {
-		return nil, fmt.Errorf("session token expired")
+	if err := checkExpiry(&sd); err != nil {
+		return nil, err
 	}
 	return &sd, nil
 }
@@ -177,4 +202,43 @@ func SerializeTransports(in []protocol.AuthenticatorTransport) []string {
 		out = append(out, string(t))
 	}
 	return out
+}
+
+// --- signup state ----------------------------------------------------------
+
+// SignupState carries everything signup/finish needs so that signup/begin
+// does not have to write anything to the database. The operator row and its
+// first credential are created together, atomically, only after the
+// authenticator has proven itself.
+type SignupState struct {
+	Session    gowebauthn.SessionData `json:"session"`
+	OperatorID uuid.UUID              `json:"operator_id"`
+	Username   string                 `json:"username"`
+	Email      string                 `json:"email"`
+	PrfSalt    []byte                 `json:"prf_salt"`
+	// RequireEmpty is set when signup was authorised only because the
+	// instance had no operator yet; finish then refuses if that changed.
+	RequireEmpty bool `json:"require_empty"`
+}
+
+// Operator returns the not-yet-persisted operator described by the state.
+func (s SignupState) Operator() db.Operator {
+	return db.Operator{ID: s.OperatorID, Username: s.Username, Email: s.Email, PrfSalt: s.PrfSalt}
+}
+
+// PackSignup seals a SignupState.
+func (s *Service) PackSignup(st SignupState) (string, error) {
+	return s.seal(st, aadSignup)
+}
+
+// UnpackSignup reverses PackSignup.
+func (s *Service) UnpackSignup(token string) (*SignupState, error) {
+	var st SignupState
+	if err := s.open(token, aadSignup, &st); err != nil {
+		return nil, err
+	}
+	if err := checkExpiry(&st.Session); err != nil {
+		return nil, err
+	}
+	return &st, nil
 }

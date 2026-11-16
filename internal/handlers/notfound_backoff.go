@@ -1,11 +1,11 @@
 package handlers
 
 import (
-	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/timhasenkamp/gograb/internal/clientip"
 )
 
 // notFoundTracker is a per-IP escalating backoff for repeated 404s on
@@ -106,11 +106,11 @@ func (s *statusCapture) WriteHeader(code int) {
 }
 
 // Middleware wraps a handler so that:
-//   1. Requests from currently-locked IPs are rejected with 429.
-//   2. Responses with 404 increment the IP's counter, which may produce a lock.
+//  1. Requests from currently-locked IPs are rejected with 429.
+//  2. Responses with 404 increment the IP's counter, which may produce a lock.
 func (t *notFoundTracker) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIP(r)
+		ip := clientip.String(r)
 		if t.blocked(ip) {
 			w.Header().Set("Retry-After", "300")
 			http.Error(w, `{"error":"locked","message":"too many invalid tokens; try again later"}`, http.StatusTooManyRequests)
@@ -122,21 +122,4 @@ func (t *notFoundTracker) Middleware(next http.Handler) http.Handler {
 			t.register404(ip)
 		}
 	})
-}
-
-// clientIP extracts a stable per-client key from the request. Prefers the
-// first hop of X-Forwarded-For (set by Traefik) and falls back to RemoteAddr
-// with its ephemeral port stripped — otherwise every TCP connection would
-// land in a fresh bucket and per-IP limits would be useless.
-func clientIP(r *http.Request) string {
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		if comma := strings.Index(v, ","); comma >= 0 {
-			return strings.TrimSpace(v[:comma])
-		}
-		return strings.TrimSpace(v)
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
 }

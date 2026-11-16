@@ -13,10 +13,17 @@ import (
 
 type Querier interface {
 	CountCredentialsByOperator(ctx context.Context, operatorID uuid.UUID) (int32, error)
+	CountOperators(ctx context.Context) (int32, error)
 	CountRequestsByOperator(ctx context.Context, arg CountRequestsByOperatorParams) (int32, error)
 	CountViewsByRequest(ctx context.Context, requestID *uuid.UUID) (int32, error)
 	CreateCredential(ctx context.Context, arg CreateCredentialParams) (WebauthnCredential, error)
 	CreateOperator(ctx context.Context, arg CreateOperatorParams) (Operator, error)
+	// Signup: operator + first credential in ONE statement, so concurrent
+	// signups cannot interleave and no credential-less operator is ever left
+	// behind. The UNIQUE(username) constraint arbitrates races. When
+	// require_empty is true (first-account bootstrap) the insert only happens
+	// while the operators table is empty; otherwise it yields no row.
+	CreateOperatorWithCredential(ctx context.Context, arg CreateOperatorWithCredentialParams) (WebauthnCredential, error)
 	// =================== requests ===================
 	CreateRequest(ctx context.Context, arg CreateRequestParams) (Request, error)
 	DeleteCredential(ctx context.Context, arg DeleteCredentialParams) error

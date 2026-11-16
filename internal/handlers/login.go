@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,7 +11,9 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timhasenkamp/gograb/internal/audit"
 	"github.com/timhasenkamp/gograb/internal/auth"
@@ -22,10 +26,42 @@ import (
 // regular Deps. Constructed once in main and attached via WithSession.
 type SessionDeps struct {
 	Manager *session.Manager
-	// AllowSignup gates the /api/admin/auth/signup/* endpoints. Set to false
-	// (via GOGRAB_SIGNUP_ENABLED=false) to lock down a finished install.
-	AllowSignup bool
+	// Signup decides who may create a new operator account.
+	Signup SignupPolicy
 }
+
+// SignupPolicy decides who may create an operator account.
+//
+//   - InviteToken set: the caller must present it — always, even on an
+//     empty instance (this is how a fresh public install is protected).
+//   - Open (GOGRAB_SIGNUP_ENABLED=true): anyone may sign up.
+//   - Otherwise: only the very first account (bootstrap) may be created.
+type SignupPolicy struct {
+	Open        bool
+	InviteToken string
+}
+
+// decide returns "" if signup is allowed, else an error code. requireEmpty
+// reports that the permission rests on the instance being empty, which the
+// atomic insert at finish re-checks.
+func (p SignupPolicy) decide(operators int32, presented string) (requireEmpty bool, code string) {
+	if p.InviteToken != "" {
+		if subtle.ConstantTimeCompare([]byte(presented), []byte(p.InviteToken)) != 1 {
+			return false, "invite_required"
+		}
+		return false, ""
+	}
+	if p.Open {
+		return false, ""
+	}
+	if operators == 0 {
+		return true, ""
+	}
+	return false, "signup_disabled"
+}
+
+// needsCount reports whether decide depends on the operator count.
+func (p SignupPolicy) needsCount() bool { return p.InviteToken == "" && !p.Open }
 
 // WithSession attaches login deps. Returns d for chaining.
 func (d *Deps) WithSession(s *SessionDeps) *Deps {
@@ -59,26 +95,80 @@ func validateEmail(s string) bool {
 // --- signup ----------------------------------------------------------------
 
 type signupBeginBody struct {
-	Username string `json:"username"`
-	Email    string `json:"email"`
+	Username    string `json:"username"`
+	Email       string `json:"email"`
+	InviteToken string `json:"invite_token"`
+}
+
+type signupStatusResponse struct {
+	Available      bool `json:"available"`
+	InviteRequired bool `json:"invite_required"`
+	Bootstrap      bool `json:"bootstrap"`
+}
+
+var signupMessages = map[string]string{
+	"signup_disabled": "self-signup is disabled on this instance",
+	"invite_required": "a valid invite token is required to sign up",
+}
+
+// GET /api/admin/auth/signup/status — lets the UI show the right screen.
+func (d *Deps) AuthSignupStatus(w http.ResponseWriter, r *http.Request) {
+	if d.sessionDeps == nil {
+		writeError(w, http.StatusInternalServerError, "internal", "auth not configured")
+		return
+	}
+	p := d.sessionDeps.Signup
+	var resp signupStatusResponse
+	switch {
+	case p.InviteToken != "":
+		resp = signupStatusResponse{Available: true, InviteRequired: true}
+	case p.Open:
+		resp = signupStatusResponse{Available: true}
+	default:
+		n, err := d.Queries.CountOperators(r.Context())
+		if err != nil {
+			d.Log.Error("count operators", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "lookup failed")
+			return
+		}
+		resp = signupStatusResponse{Available: n == 0, Bootstrap: n == 0}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // POST /api/admin/auth/signup/begin
+//
+// Writes nothing to the database. The would-be operator (fresh UUID + PRF
+// salt) travels sealed inside the ceremony token; signup/finish creates the
+// operator and its first credential atomically.
 func (d *Deps) AuthSignupBegin(w http.ResponseWriter, r *http.Request) {
 	if d.auth == nil || d.sessionDeps == nil {
 		writeError(w, http.StatusInternalServerError, "internal", "auth not configured")
 		return
 	}
-	if !d.sessionDeps.AllowSignup {
-		writeError(w, http.StatusForbidden, "signup_disabled", "self-signup is disabled on this instance")
-		return
-	}
 
 	var body signupBeginBody
 	if err := readJSON(r, 4096, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid request body")
 		return
 	}
+
+	var operators int32
+	if d.sessionDeps.Signup.needsCount() {
+		n, err := d.Queries.CountOperators(r.Context())
+		if err != nil {
+			d.Log.Error("count operators", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "lookup failed")
+			return
+		}
+		operators = n
+	}
+	requireEmpty, code := d.sessionDeps.Signup.decide(operators, body.InviteToken)
+	if code != "" {
+		writeError(w, http.StatusForbidden, code, signupMessages[code])
+		return
+	}
+
 	body.Username = normalizeUsername(body.Username)
 	body.Email = strings.TrimSpace(body.Email)
 	if !usernameRE.MatchString(body.Username) {
@@ -91,51 +181,39 @@ func (d *Deps) AuthSignupBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	op, err := d.Queries.GetOperatorByUsername(r.Context(), body.Username)
-	switch {
+	// Early, friendly conflict check. Not authoritative — the UNIQUE
+	// constraint at finish is.
+	switch _, err := d.Queries.GetOperatorByUsername(r.Context(), body.Username); {
 	case err == nil:
-		// Existing operator: only resumable if no credentials are bound yet.
-		n, cerr := d.Queries.CountCredentialsByOperator(r.Context(), op.ID)
-		if cerr != nil {
-			d.Log.Error("count creds", "err", cerr)
-			writeError(w, http.StatusInternalServerError, "internal", "lookup failed")
-			return
-		}
-		if n > 0 {
-			writeError(w, http.StatusConflict, "username_taken", "username already exists")
-			return
-		}
-		// Fall through with the existing op row; PRF salt is reused.
-	case errors.Is(err, pgx.ErrNoRows):
-		salt := make([]byte, 32)
-		if _, gerr := rand.Read(salt); gerr != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "salt gen failed")
-			return
-		}
-		op, err = d.Queries.CreateOperator(r.Context(), db.CreateOperatorParams{
-			Username: body.Username,
-			Email:    body.Email,
-			PrfSalt:  salt,
-		})
-		if err != nil {
-			d.Log.Error("create operator", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal", "create operator failed")
-			return
-		}
-	default:
+		writeError(w, http.StatusConflict, "username_taken", "username already exists")
+		return
+	case !errors.Is(err, pgx.ErrNoRows):
 		d.Log.Error("get operator", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "lookup failed")
 		return
 	}
 
-	user := gogwebauthn.NewOperator(op, nil) // no creds yet during signup
-	creation, sessionData, err := d.auth.WebAuthn.WA().BeginRegistration(user)
+	salt := make([]byte, 32)
+	if _, err := rand.Read(salt); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "salt gen failed")
+		return
+	}
+	st := gogwebauthn.SignupState{
+		OperatorID:   uuid.New(),
+		Username:     body.Username,
+		Email:        body.Email,
+		PrfSalt:      salt,
+		RequireEmpty: requireEmpty,
+	}
+
+	creation, sessionData, err := d.auth.WebAuthn.WA().BeginRegistration(gogwebauthn.NewOperator(st.Operator(), nil))
 	if err != nil {
 		d.Log.Error("begin registration", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "begin failed")
 		return
 	}
-	tok, err := d.auth.WebAuthn.PackSession(sessionData)
+	st.Session = *sessionData
+	tok, err := d.auth.WebAuthn.PackSignup(st)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "session pack failed")
 		return
@@ -147,25 +225,47 @@ func (d *Deps) AuthSignupBegin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	d.Audit.Log(r.Context(), audit.Entry{
-		Actor: "anonymous", Action: "signup.begin",
-		OperatorID: &op.ID, Request: r,
-		Metadata: map[string]any{"username": op.Username},
+		Actor: "anonymous", Action: "signup.begin", Request: r,
+		Metadata: map[string]any{"username": st.Username},
 	})
 
 	writeJSON(w, http.StatusOK, registerBeginResponse{
 		Options:      optsBytes,
 		SessionToken: tok,
-		PRFSaltB64:   base64.RawURLEncoding.EncodeToString(op.PrfSalt),
+		PRFSaltB64:   base64.RawURLEncoding.EncodeToString(salt),
 	})
 }
 
 type signupFinishBody struct {
-	Username           string          `json:"username"`
+	Username           string          `json:"username"` // informational; the sealed state is authoritative
 	CredentialResponse json.RawMessage `json:"credential_response"`
 	SessionToken       string          `json:"session_token"`
 	Label              string          `json:"label"`
 	WrappedMasterB64   string          `json:"wrapped_master_b64"`
 	WrapIvB64          string          `json:"wrap_iv_b64"`
+}
+
+// signupInsertError maps a CreateOperatorWithCredential failure to an HTTP
+// status and error code.
+func signupInsertError(err error) (int, string) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return http.StatusForbidden, "signup_disabled"
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if strings.Contains(pgErr.ConstraintName, "credential_id") {
+			return http.StatusConflict, "credential_exists"
+		}
+		return http.StatusConflict, "username_taken"
+	}
+	return http.StatusInternalServerError, "internal"
+}
+
+var signupInsertMessages = map[string]string{
+	"signup_disabled":   "this instance already has an operator; signup is closed",
+	"username_taken":    "username already exists",
+	"credential_exists": "this authenticator is already registered",
+	"internal":          "store failed",
 }
 
 // POST /api/admin/auth/signup/finish
@@ -174,24 +274,15 @@ func (d *Deps) AuthSignupFinish(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "auth not configured")
 		return
 	}
-	if !d.sessionDeps.AllowSignup {
-		writeError(w, http.StatusForbidden, "signup_disabled", "self-signup is disabled on this instance")
-		return
-	}
 
 	var body signupFinishBody
 	if err := readJSON(r, 64*1024, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid request body")
 		return
 	}
-	body.Username = normalizeUsername(body.Username)
 	body.Label = trimAndCap(body.Label, 64)
 	if body.Label == "" {
 		body.Label = "Primary"
-	}
-	if !usernameRE.MatchString(body.Username) {
-		writeError(w, http.StatusBadRequest, "bad_username", "invalid username")
-		return
 	}
 	wrappedMaster, err := decodeB64(body.WrappedMasterB64)
 	if err != nil || len(wrappedMaster) < 16 || len(wrappedMaster) > 256 {
@@ -204,44 +295,33 @@ func (d *Deps) AuthSignupFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	op, err := d.Queries.GetOperatorByUsername(r.Context(), body.Username)
+	st, err := d.auth.WebAuthn.UnpackSignup(body.SessionToken)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "unknown_user", "no signup in progress for this user")
-		return
-	}
-	n, err := d.Queries.CountCredentialsByOperator(r.Context(), op.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "lookup failed")
-		return
-	}
-	if n > 0 {
-		writeError(w, http.StatusConflict, "already_registered", "this account is already set up; use login instead")
+		writeError(w, http.StatusBadRequest, "bad_session", "signup session invalid or expired; start again")
 		return
 	}
 
-	sessionData, err := d.auth.WebAuthn.UnpackSession(body.SessionToken)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_session", err.Error())
-		return
-	}
-
-	user := gogwebauthn.NewOperator(op, nil)
-	subReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "/", strings.NewReader(string(body.CredentialResponse)))
+	op := st.Operator()
+	subReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "/", bytes.NewReader(body.CredentialResponse))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "build subreq")
 		return
 	}
 	subReq.Header.Set("Content-Type", "application/json")
 
-	cred, err := d.auth.WebAuthn.WA().FinishRegistration(user, *sessionData, subReq)
+	cred, err := d.auth.WebAuthn.WA().FinishRegistration(gogwebauthn.NewOperator(op, nil), st.Session, subReq)
 	if err != nil {
 		d.Log.Warn("finish signup", "err", err)
-		writeError(w, http.StatusBadRequest, "webauthn_failed", err.Error())
+		writeError(w, http.StatusBadRequest, "webauthn_failed", "authenticator response could not be verified")
 		return
 	}
 
-	stored, err := d.Queries.CreateCredential(r.Context(), db.CreateCredentialParams{
+	stored, err := d.Queries.CreateOperatorWithCredential(r.Context(), db.CreateOperatorWithCredentialParams{
 		OperatorID:    op.ID,
+		Username:      op.Username,
+		Email:         op.Email,
+		PrfSalt:       op.PrfSalt,
+		RequireEmpty:  st.RequireEmpty,
 		CredentialID:  cred.ID,
 		PublicKey:     cred.PublicKey,
 		SignCount:     int64(cred.Authenticator.SignCount),
@@ -252,8 +332,11 @@ func (d *Deps) AuthSignupFinish(w http.ResponseWriter, r *http.Request) {
 		WrapIv:        wrapIv,
 	})
 	if err != nil {
-		d.Log.Error("store credential", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal", "store failed")
+		status, code := signupInsertError(err)
+		if status == http.StatusInternalServerError {
+			d.Log.Error("create operator with credential", "err", err)
+		}
+		writeError(w, status, code, signupInsertMessages[code])
 		return
 	}
 
@@ -285,7 +368,7 @@ func (d *Deps) AuthLoginBegin(w http.ResponseWriter, r *http.Request) {
 	}
 	var body loginBeginBody
 	if err := readJSON(r, 4096, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid request body")
 		return
 	}
 	body.Username = normalizeUsername(body.Username)
@@ -294,18 +377,22 @@ func (d *Deps) AuthLoginBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op, err := d.Queries.GetOperatorByUsername(r.Context(), body.Username)
-	if err != nil {
-		// Generic message — same code path whether the user exists or not.
-		writeError(w, http.StatusUnauthorized, "unknown_user", "no such account")
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		d.Log.Error("get operator", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal", "lookup failed")
 		return
 	}
-	creds, err := d.Queries.ListCredentialsByOperator(r.Context(), op.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "list failed")
-		return
+	var creds []db.WebauthnCredential
+	if err == nil {
+		if creds, err = d.Queries.ListCredentialsByOperator(r.Context(), op.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "list failed")
+			return
+		}
 	}
 	if len(creds) == 0 {
-		writeError(w, http.StatusConflict, "no_credentials", "this account has no registered authenticator")
+		// Same response for "no such user" and "user without authenticator"
+		// so usernames cannot be enumerated.
+		writeError(w, http.StatusUnauthorized, "login_failed", "login failed")
 		return
 	}
 	user := gogwebauthn.NewOperator(op, creds)
@@ -349,7 +436,7 @@ func (d *Deps) AuthLoginFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	var body loginFinishBodyWithUser
 	if err := readJSON(r, 64*1024, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid request body")
 		return
 	}
 	body.Username = normalizeUsername(body.Username)
@@ -360,12 +447,12 @@ func (d *Deps) AuthLoginFinish(w http.ResponseWriter, r *http.Request) {
 
 	op, err := d.Queries.GetOperatorByUsername(r.Context(), body.Username)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unknown_user", "no such account")
+		writeError(w, http.StatusUnauthorized, "login_failed", "login failed")
 		return
 	}
 	sessionData, err := d.auth.WebAuthn.UnpackSession(body.SessionToken)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_session", err.Error())
+		writeError(w, http.StatusBadRequest, "bad_session", "login session invalid or expired; start again")
 		return
 	}
 	creds, err := d.Queries.ListCredentialsByOperator(r.Context(), op.ID)
@@ -374,7 +461,7 @@ func (d *Deps) AuthLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := gogwebauthn.NewOperator(op, creds)
-	subReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "/", strings.NewReader(string(body.CredentialResponse)))
+	subReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "/", bytes.NewReader(body.CredentialResponse))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "build subreq")
 		return
@@ -384,7 +471,17 @@ func (d *Deps) AuthLoginFinish(w http.ResponseWriter, r *http.Request) {
 	usedCred, err := d.auth.WebAuthn.WA().FinishLogin(user, *sessionData, subReq)
 	if err != nil {
 		d.Log.Warn("finish login", "err", err)
-		writeError(w, http.StatusUnauthorized, "webauthn_failed", err.Error())
+		writeError(w, http.StatusUnauthorized, "webauthn_failed", "authenticator response could not be verified")
+		return
+	}
+	if usedCred.Authenticator.CloneWarning {
+		d.Log.Warn("login rejected: authenticator clone warning", "operator", op.Username)
+		d.Audit.Log(r.Context(), audit.Entry{
+			Actor: "operator:" + op.Username, Action: "session.login_rejected",
+			OperatorID: &op.ID, Request: r,
+			Metadata: map[string]any{"reason": "clone_warning"},
+		})
+		writeError(w, http.StatusUnauthorized, "webauthn_failed", "authenticator signature counter went backwards; possible cloned key")
 		return
 	}
 	stored, err := d.Queries.GetCredentialByCredentialID(r.Context(), usedCred.ID)
@@ -460,6 +557,12 @@ func (d *Deps) SessionMiddleware(required bool) func(http.Handler) http.Handler 
 				return
 			}
 			op, err := d.Queries.GetOperatorByID(r.Context(), s.OperatorID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				// Transient DB trouble: don't log the user out over it.
+				d.Log.Error("session operator lookup", "err", err)
+				writeError(w, http.StatusInternalServerError, "internal", "session lookup failed")
+				return
+			}
 			if err != nil {
 				// Operator deleted but cookie still around. Clear and reject.
 				d.sessionDeps.Manager.ClearCookie(w)
@@ -496,4 +599,3 @@ func (d *Deps) DevSessionMiddleware(username, email string) func(http.Handler) h
 		})
 	}
 }
-

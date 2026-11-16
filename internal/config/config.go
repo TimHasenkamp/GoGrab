@@ -7,10 +7,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/timhasenkamp/gograb/internal/clientip"
 )
 
 // LoadDotEnv looks for a `.env` file in the current working directory and
@@ -81,15 +84,24 @@ type Config struct {
 	NotifyWebhookTimeout time.Duration
 	DevUser              string // empty unless GOGRAB_DEV_USER is set
 	MigrateOnBoot        bool   // GOGRAB_MIGRATE_ON_BOOT=1 → goose up before listening
-	AllowSignup          bool   // GOGRAB_SIGNUP_ENABLED — opens /signup endpoints. Default true.
+	AllowSignup          bool   // GOGRAB_SIGNUP_ENABLED — open self-signup for anyone. Default false: only the first account (bootstrap) can sign up.
+	SignupInviteToken    string // GOGRAB_SIGNUP_TOKEN — if set, required for every signup (incl. bootstrap). Min 16 chars.
 	CookieSecure         bool   // GOGRAB_COOKIE_SECURE — sets Secure flag on session cookie. Default true; flip off for plain-HTTP local dev.
 	SignupRatePerHour    int    // per-IP signup attempts allowed per hour (default 3)
+	LoginRatePerMin      int    // per-IP login attempts allowed per minute (default 10)
+
+	// TrustedProxies lists peers whose X-Forwarded-For is honoured
+	// (GOGRAB_TRUSTED_PROXY_CIDRS). Empty = use the TCP peer address only.
+	TrustedProxies []netip.Prefix
 
 	// WebAuthn / session unlock
 	RPDisplayName string   // "GoGrab"
 	RPID          string   // e.g. "gograb.example.com" or "localhost" for dev
 	RPOrigins     []string // e.g. ["https://gograb.example.com"] or dev origins
 	SessionSecret []byte   // 32 random bytes for WebAuthn session-token AES key
+	// SessionSecretGenerated is true when GOGRAB_SESSION_SECRET was unset and
+	// a random per-process key is used: all sessions die on restart.
+	SessionSecretGenerated bool
 
 	// Branding shown on the public /r/{token} page. Operator-configured so the
 	// customer sees a name they recognise instead of "GoGrab".
@@ -100,18 +112,28 @@ type Config struct {
 
 func Load() (Config, error) {
 	c := Config{
-		ListenAddr:           env("GOGRAB_LISTEN_ADDR", ":8080"),
-		PublicBaseURL:        env("GOGRAB_PUBLIC_BASE_URL", "http://localhost:8080"),
-		LogLevel:             env("GOGRAB_LOG_LEVEL", "info"),
-		DatabaseURL:          env("GOGRAB_DATABASE_URL", ""),
-		NotifyWebhookURL:     env("GOGRAB_NOTIFY_WEBHOOK_URL", ""),
-		DevUser:              env("GOGRAB_DEV_USER", ""),
+		ListenAddr:       env("GOGRAB_LISTEN_ADDR", ":8080"),
+		PublicBaseURL:    env("GOGRAB_PUBLIC_BASE_URL", "http://localhost:8080"),
+		LogLevel:         env("GOGRAB_LOG_LEVEL", "info"),
+		DatabaseURL:      env("GOGRAB_DATABASE_URL", ""),
+		NotifyWebhookURL: env("GOGRAB_NOTIFY_WEBHOOK_URL", ""),
+		DevUser:          env("GOGRAB_DEV_USER", ""),
 	}
 	var err error
 	if c.MigrateOnBoot, err = envBool("GOGRAB_MIGRATE_ON_BOOT", false); err != nil {
 		return c, err
 	}
-	if c.AllowSignup, err = envBool("GOGRAB_SIGNUP_ENABLED", true); err != nil {
+	if c.AllowSignup, err = envBool("GOGRAB_SIGNUP_ENABLED", false); err != nil {
+		return c, err
+	}
+	c.SignupInviteToken = os.Getenv("GOGRAB_SIGNUP_TOKEN")
+	if c.SignupInviteToken != "" && len(c.SignupInviteToken) < 16 {
+		return c, fmt.Errorf("GOGRAB_SIGNUP_TOKEN: must be at least 16 characters")
+	}
+	if c.TrustedProxies, err = clientip.ParseCIDRs(os.Getenv("GOGRAB_TRUSTED_PROXY_CIDRS")); err != nil {
+		return c, fmt.Errorf("GOGRAB_TRUSTED_PROXY_CIDRS: %w", err)
+	}
+	if c.LoginRatePerMin, err = envInt("GOGRAB_LOGIN_RATE_PER_MIN", 10); err != nil {
 		return c, err
 	}
 	if c.CookieSecure, err = envBool("GOGRAB_COOKIE_SECURE", true); err != nil {
@@ -169,6 +191,7 @@ func Load() (Config, error) {
 		}
 		c.SessionSecret = raw
 	} else {
+		c.SessionSecretGenerated = true
 		c.SessionSecret = make([]byte, 32)
 		if _, err := rand.Read(c.SessionSecret); err != nil {
 			return c, fmt.Errorf("gen session secret: %w", err)
@@ -182,6 +205,11 @@ func Load() (Config, error) {
 
 	if c.DatabaseURL == "" {
 		return c, fmt.Errorf("GOGRAB_DATABASE_URL is required")
+	}
+	// GOGRAB_DEV_USER disables authentication entirely. Refuse to start if
+	// the instance is clearly a real (https) deployment.
+	if c.DevUser != "" && strings.HasPrefix(strings.ToLower(c.PublicBaseURL), "https://") {
+		return c, fmt.Errorf("GOGRAB_DEV_USER disables all authentication and must not be set when GOGRAB_PUBLIC_BASE_URL is https")
 	}
 	return c, nil
 }

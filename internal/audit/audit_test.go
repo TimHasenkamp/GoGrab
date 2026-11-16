@@ -6,12 +6,16 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
+	"github.com/timhasenkamp/gograb/internal/clientip"
 	"github.com/timhasenkamp/gograb/internal/db"
 )
 
@@ -50,11 +54,11 @@ func TestLogger_InsertHappyPath(t *testing.T) {
 
 	// Call the unexported synchronous insert directly so we don't have to race
 	// with the background goroutine that Log() spawns.
-	l.insert(context.Background(), Entry{
+	l.insert(context.Background(), build(Entry{
 		Actor: "operator:alice", Action: "request.create",
 		RequestID: &rid, OperatorID: &opid, Request: req,
 		Metadata: map[string]any{"description": "x"},
-	})
+	}))
 
 	if got := fq.inserts.Load(); got != 1 {
 		t.Fatalf("inserts = %d, want 1", got)
@@ -76,7 +80,7 @@ func TestLogger_InsertSwallowsDBError(t *testing.T) {
 	l := New(fq, newLogger(buf))
 
 	// insert should not panic and should log a warning.
-	l.insert(context.Background(), Entry{Actor: "x", Action: "y"})
+	l.insert(context.Background(), build(Entry{Actor: "x", Action: "y"}))
 
 	if fq.inserts.Load() != 1 {
 		t.Errorf("expected insert call even on error path")
@@ -86,33 +90,68 @@ func TestLogger_InsertSwallowsDBError(t *testing.T) {
 	}
 }
 
-func TestLogger_InsertHandlesXForwardedFor(t *testing.T) {
-	fq := &fakeQ{}
-	l := New(fq, newLogger(nil))
+func TestLogger_IgnoresSpoofedXForwardedForWithoutResolver(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "198.51.100.1:1"
+	req.Header.Set("X-Forwarded-For", "6.6.6.6")
+
+	p := build(Entry{Actor: "customer", Action: "request.submit", Request: req})
+
+	if p.Ip == nil || p.Ip.String() != "198.51.100.1" {
+		t.Errorf("expected RemoteAddr, got %v", p.Ip)
+	}
+}
+
+func TestLogger_UsesResolvedClientIP(t *testing.T) {
+	trusted, _ := clientip.ParseCIDRs("127.0.0.0/8")
+	rv := clientip.NewResolver(trusted)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "127.0.0.1:1" // Traefik
-	req.Header.Set("X-Forwarded-For", "203.0.113.42, 10.0.0.1")
+	req.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.42")
 
-	l.insert(context.Background(), Entry{Actor: "customer", Action: "request.submit", Request: req})
+	var p db.InsertAuditLogParams
+	rv.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		p = build(Entry{Actor: "customer", Action: "request.submit", Request: r})
+	})).ServeHTTP(httptest.NewRecorder(), req)
 
-	if fq.last.Ip == nil || fq.last.Ip.String() != "203.0.113.42" {
-		t.Errorf("expected first XFF entry, got %v", fq.last.Ip)
+	if p.Ip == nil || p.Ip.String() != "203.0.113.42" {
+		t.Errorf("expected right-most untrusted hop, got %v", p.Ip)
 	}
 }
 
 func TestLogger_TruncatesLongUserAgent(t *testing.T) {
+	tests := []struct {
+		name string
+		ua   string
+	}{
+		{"ascii", strings.Repeat("A", 500)},
+		{"multibyte straddling the limit", strings.Repeat("A", 255) + "üüüü"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.Header.Set("User-Agent", tt.ua)
+
+			p := build(Entry{Actor: "x", Action: "y", Request: req})
+
+			if p.UserAgent == nil || len(*p.UserAgent) > 256 || !utf8.ValidString(*p.UserAgent) {
+				t.Fatalf("bad UA: %v", p.UserAgent)
+			}
+		})
+	}
+}
+
+func TestLogger_LogDoesNotTouchRequestAfterReturn(t *testing.T) {
 	fq := &fakeQ{}
 	l := New(fq, newLogger(nil))
-	long := make([]byte, 500)
-	for i := range long {
-		long[i] = 'A'
-	}
 	req := httptest.NewRequest("GET", "/", nil)
-	req.Header.Set("User-Agent", string(long))
+	req.Header.Set("User-Agent", "before")
 
-	l.insert(context.Background(), Entry{Actor: "x", Action: "y", Request: req})
+	l.Log(context.Background(), Entry{Actor: "x", Action: "y", Request: req})
+	req.Header.Set("User-Agent", "after") // handler returned; request is recycled
 
-	if fq.last.UserAgent == nil || len(*fq.last.UserAgent) != 256 {
-		t.Errorf("expected UA truncated to 256, got %d", len(*fq.last.UserAgent))
+	l.Wait()
+	if fq.last.UserAgent == nil || *fq.last.UserAgent != "before" {
+		t.Fatalf("UA must be captured synchronously, got %v", fq.last.UserAgent)
 	}
 }

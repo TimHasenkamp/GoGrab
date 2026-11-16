@@ -11,15 +11,16 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/timhasenkamp/gograb/internal/clientip"
 	"github.com/timhasenkamp/gograb/internal/db"
+	"github.com/timhasenkamp/gograb/internal/textutil"
 )
 
 // Entry is the input to Logger.Log. Request is optional — when set, IP and
@@ -37,6 +38,7 @@ type Entry struct {
 type Logger struct {
 	queries db.Querier
 	log     *slog.Logger
+	wg      sync.WaitGroup
 }
 
 func New(q db.Querier, log *slog.Logger) *Logger {
@@ -45,23 +47,36 @@ func New(q db.Querier, log *slog.Logger) *Logger {
 
 // Log enqueues an audit entry. Returns immediately; insertion happens
 // asynchronously. Failures are logged via slog and do not propagate.
+//
+// Everything derived from e.Request is captured synchronously: net/http may
+// reuse the request once the handler returns.
 func (l *Logger) Log(_ context.Context, e Entry) {
+	p := build(e)
+	l.wg.Add(1)
 	go func() {
+		defer l.wg.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		l.insert(ctx, e)
+		l.insert(ctx, p)
 	}()
 }
 
-func (l *Logger) insert(ctx context.Context, e Entry) {
+// Wait blocks until all in-flight audit inserts have finished. Call it on
+// shutdown before closing the DB pool.
+func (l *Logger) Wait() { l.wg.Wait() }
+
+// build converts an Entry into insert params. The client IP comes from
+// clientip (resolved once per request with trusted-proxy rules); raw
+// X-Forwarded-For is never consulted here.
+func build(e Entry) db.InsertAuditLogParams {
 	var ip *netip.Addr
 	var ua *string
 	if e.Request != nil {
-		if addr := extractIP(e.Request); addr.IsValid() {
+		if addr := clientip.Addr(e.Request); addr.IsValid() {
 			ip = &addr
 		}
 		if v := e.Request.UserAgent(); v != "" {
-			s := truncate(v, 256)
+			s := textutil.Truncate(v, 256)
 			ua = &s
 		}
 	}
@@ -71,7 +86,7 @@ func (l *Logger) insert(ctx context.Context, e Entry) {
 			meta = b
 		}
 	}
-	if err := l.queries.InsertAuditLog(ctx, db.InsertAuditLogParams{
+	return db.InsertAuditLogParams{
 		Actor:      e.Actor,
 		Action:     e.Action,
 		RequestID:  e.RequestID,
@@ -79,35 +94,11 @@ func (l *Logger) insert(ctx context.Context, e Entry) {
 		Ip:         ip,
 		UserAgent:  ua,
 		Metadata:   meta,
-	}); err != nil {
-		l.log.Warn("audit insert failed", "err", err, "action", e.Action)
 	}
 }
 
-// extractIP returns the first parsable IP from X-Forwarded-For, falling back
-// to RemoteAddr. Returns the zero netip.Addr if none can be parsed.
-func extractIP(r *http.Request) netip.Addr {
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		if comma := strings.Index(v, ","); comma >= 0 {
-			v = v[:comma]
-		}
-		if a, err := netip.ParseAddr(strings.TrimSpace(v)); err == nil {
-			return a
-		}
+func (l *Logger) insert(ctx context.Context, p db.InsertAuditLogParams) {
+	if err := l.queries.InsertAuditLog(ctx, p); err != nil {
+		l.log.Warn("audit insert failed", "err", err, "action", p.Action)
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	if a, err := netip.ParseAddr(host); err == nil {
-		return a
-	}
-	return netip.Addr{}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
 }

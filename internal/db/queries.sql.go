@@ -26,6 +26,17 @@ func (q *Queries) CountCredentialsByOperator(ctx context.Context, operatorID uui
 	return n, err
 }
 
+const countOperators = `-- name: CountOperators :one
+SELECT COUNT(*)::int AS n FROM operators
+`
+
+func (q *Queries) CountOperators(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countOperators)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const countRequestsByOperator = `-- name: CountRequestsByOperator :one
 SELECT COUNT(*)::int AS n
 FROM requests
@@ -131,6 +142,83 @@ func (q *Queries) CreateOperator(ctx context.Context, arg CreateOperatorParams) 
 		&i.Email,
 		&i.PrfSalt,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createOperatorWithCredential = `-- name: CreateOperatorWithCredential :one
+WITH new_op AS (
+    INSERT INTO operators (id, username, email, prf_salt)
+    SELECT $9::uuid, $10::text,
+           $11::text, $12::bytea
+    WHERE NOT $13::boolean
+       OR NOT EXISTS (SELECT 1 FROM operators)
+    RETURNING id
+)
+INSERT INTO webauthn_credentials (
+    operator_id, credential_id, public_key, sign_count, transports,
+    label, aaguid, wrapped_master, wrap_iv
+)
+SELECT new_op.id, $1::bytea, $2::bytea,
+       $3::bigint, $4::text[],
+       $5::text, $6::bytea,
+       $7::bytea, $8::bytea
+FROM new_op
+RETURNING id, operator_id, credential_id, public_key, sign_count, transports,
+          label, aaguid, wrapped_master, wrap_iv, created_at, last_used_at
+`
+
+type CreateOperatorWithCredentialParams struct {
+	CredentialID  []byte
+	PublicKey     []byte
+	SignCount     int64
+	Transports    []string
+	Label         string
+	Aaguid        []byte
+	WrappedMaster []byte
+	WrapIv        []byte
+	OperatorID    uuid.UUID
+	Username      string
+	Email         string
+	PrfSalt       []byte
+	RequireEmpty  bool
+}
+
+// Signup: operator + first credential in ONE statement, so concurrent
+// signups cannot interleave and no credential-less operator is ever left
+// behind. The UNIQUE(username) constraint arbitrates races. When
+// require_empty is true (first-account bootstrap) the insert only happens
+// while the operators table is empty; otherwise it yields no row.
+func (q *Queries) CreateOperatorWithCredential(ctx context.Context, arg CreateOperatorWithCredentialParams) (WebauthnCredential, error) {
+	row := q.db.QueryRow(ctx, createOperatorWithCredential,
+		arg.CredentialID,
+		arg.PublicKey,
+		arg.SignCount,
+		arg.Transports,
+		arg.Label,
+		arg.Aaguid,
+		arg.WrappedMaster,
+		arg.WrapIv,
+		arg.OperatorID,
+		arg.Username,
+		arg.Email,
+		arg.PrfSalt,
+		arg.RequireEmpty,
+	)
+	var i WebauthnCredential
+	err := row.Scan(
+		&i.ID,
+		&i.OperatorID,
+		&i.CredentialID,
+		&i.PublicKey,
+		&i.SignCount,
+		&i.Transports,
+		&i.Label,
+		&i.Aaguid,
+		&i.WrappedMaster,
+		&i.WrapIv,
+		&i.CreatedAt,
+		&i.LastUsedAt,
 	)
 	return i, err
 }

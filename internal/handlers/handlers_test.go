@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -34,6 +36,8 @@ type fakeDB struct {
 	operators       map[string]db.Operator
 	requestsByID    map[uuid.UUID]db.Request
 	requestsByToken map[string]db.Request
+	creds           map[uuid.UUID][]db.WebauthnCredential
+	getOpErr        error
 	audits          int
 }
 
@@ -42,6 +46,7 @@ func newFakeDB() *fakeDB {
 		operators:       make(map[string]db.Operator),
 		requestsByID:    make(map[uuid.UUID]db.Request),
 		requestsByToken: make(map[string]db.Request),
+		creds:           make(map[uuid.UUID][]db.WebauthnCredential),
 	}
 }
 
@@ -532,3 +537,25 @@ func TestPublicMeta_UnknownToken_Returns404(t *testing.T) {
 	}
 }
 
+func TestAdminCreate_LongMultibyteDescriptionStaysValidUTF8(t *testing.T) {
+	deps, fdb := newTestDeps()
+	body := map[string]any{
+		"description":      "M" + strings.Repeat("ü", 150), // 301 bytes, cap is 200
+		"expires_in_hours": 24,
+		"wrapped_key_b64":  b64(bytes.Repeat([]byte{0xAB}, 48)),
+		"wrap_iv_b64":      b64(bytes.Repeat([]byte{0xCD}, 12)),
+	}
+	raw, _ := json.Marshal(body)
+	req := asUser(httptest.NewRequest("POST", "/api/admin/requests", bytes.NewReader(raw)), "alice")
+	rec := httptest.NewRecorder()
+	deps.AdminCreate(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	for _, r := range fdb.requestsByID {
+		if !utf8.ValidString(r.Description) || len(r.Description) > 200 {
+			t.Fatalf("stored description invalid: len=%d valid=%v", len(r.Description), utf8.ValidString(r.Description))
+		}
+	}
+}

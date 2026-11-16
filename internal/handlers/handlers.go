@@ -23,6 +23,7 @@ import (
 	"github.com/timhasenkamp/gograb/internal/auth"
 	"github.com/timhasenkamp/gograb/internal/db"
 	"github.com/timhasenkamp/gograb/internal/notify"
+	"github.com/timhasenkamp/gograb/internal/textutil"
 	"github.com/timhasenkamp/gograb/internal/token"
 )
 
@@ -299,9 +300,7 @@ func (d *Deps) AdminList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	search := strings.TrimSpace(q.Get("q"))
-	if len(search) > 100 {
-		search = search[:100]
-	}
+	search = textutil.Truncate(search, 100)
 
 	rows, err := d.Queries.ListRequestsByOperator(r.Context(), db.ListRequestsByOperatorParams{
 		OperatorID: op.ID,
@@ -610,8 +609,5 @@ func trimAndCap(s string, n int) string {
 		}
 		s = s[:len(s)-1]
 	}
-	if len(s) > n {
-		s = s[:n]
-	}
-	return s
+	return textutil.Truncate(s, n)
 }

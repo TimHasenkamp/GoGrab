@@ -22,6 +22,35 @@ ON CONFLICT (username) DO UPDATE
   SET email = EXCLUDED.email
 RETURNING id, username, email, prf_salt, created_at;
 
+-- name: CountOperators :one
+SELECT COUNT(*)::int AS n FROM operators;
+
+-- name: CreateOperatorWithCredential :one
+-- Signup: operator + first credential in ONE statement, so concurrent
+-- signups cannot interleave and no credential-less operator is ever left
+-- behind. The UNIQUE(username) constraint arbitrates races. When
+-- require_empty is true (first-account bootstrap) the insert only happens
+-- while the operators table is empty; otherwise it yields no row.
+WITH new_op AS (
+    INSERT INTO operators (id, username, email, prf_salt)
+    SELECT sqlc.arg(operator_id)::uuid, sqlc.arg(username)::text,
+           sqlc.arg(email)::text, sqlc.arg(prf_salt)::bytea
+    WHERE NOT sqlc.arg(require_empty)::boolean
+       OR NOT EXISTS (SELECT 1 FROM operators)
+    RETURNING id
+)
+INSERT INTO webauthn_credentials (
+    operator_id, credential_id, public_key, sign_count, transports,
+    label, aaguid, wrapped_master, wrap_iv
+)
+SELECT new_op.id, sqlc.arg(credential_id)::bytea, sqlc.arg(public_key)::bytea,
+       sqlc.arg(sign_count)::bigint, sqlc.arg(transports)::text[],
+       sqlc.arg(label)::text, sqlc.narg(aaguid)::bytea,
+       sqlc.arg(wrapped_master)::bytea, sqlc.arg(wrap_iv)::bytea
+FROM new_op
+RETURNING id, operator_id, credential_id, public_key, sign_count, transports,
+          label, aaguid, wrapped_master, wrap_iv, created_at, last_used_at;
+
 -- =================== webauthn credentials ===================
 
 -- name: ListCredentialsByOperator :many

@@ -93,3 +93,24 @@ func TestNotFoundTracker_Middleware_BlockedReturns429(t *testing.T) {
 		t.Error("missing Retry-After on lockout response")
 	}
 }
+
+// A scanner rotating X-Forwarded-For from an untrusted peer must still land
+// in one bucket: without clientip.Middleware the header is ignored entirely.
+func TestNotFoundTracker_Middleware_RotatingXFFDoesNotEvadeLock(t *testing.T) {
+	tr := newTestTracker(2, time.Minute, time.Minute)
+	h := tr.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+
+	var last *httptest.ResponseRecorder
+	for i, fake := range []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"} {
+		req := httptest.NewRequest("GET", "/api/requests/x", nil)
+		req.RemoteAddr = "9.9.9.9:" + string(rune('1'+i))
+		req.Header.Set("X-Forwarded-For", fake)
+		last = httptest.NewRecorder()
+		h.ServeHTTP(last, req)
+	}
+	if last.Code != http.StatusTooManyRequests {
+		t.Fatalf("3rd request status = %d, want 429 (spoofed XFF must not split buckets)", last.Code)
+	}
+}

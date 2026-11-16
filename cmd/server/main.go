@@ -8,12 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"net"
+	"mime"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -21,10 +20,12 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/timhasenkamp/gograb/internal/audit"
+	"github.com/timhasenkamp/gograb/internal/clientip"
 	"github.com/timhasenkamp/gograb/internal/config"
 	"github.com/timhasenkamp/gograb/internal/db"
 	"github.com/timhasenkamp/gograb/internal/handlers"
 	"github.com/timhasenkamp/gograb/internal/notify"
+	"github.com/timhasenkamp/gograb/internal/ratelimit"
 	"github.com/timhasenkamp/gograb/internal/session"
 	gogwebauthn "github.com/timhasenkamp/gograb/internal/webauthn"
 	"github.com/timhasenkamp/gograb/web"
@@ -141,19 +142,34 @@ func run() error {
 		return fmt.Errorf("init session manager: %w", err)
 	}
 	deps.WithSession(&handlers.SessionDeps{
-		Manager:     sessMgr,
-		AllowSignup: cfg.AllowSignup,
+		Manager: sessMgr,
+		Signup: handlers.SignupPolicy{
+			Open:        cfg.AllowSignup,
+			InviteToken: cfg.SignupInviteToken,
+		},
 	})
 	log.Info("session manager ready",
 		"cookie_secure", cfg.CookieSecure,
-		"allow_signup", cfg.AllowSignup,
+		"signup_open", cfg.AllowSignup,
+		"signup_invite_required", cfg.SignupInviteToken != "",
+		"trusted_proxies", len(cfg.TrustedProxies),
 	)
+	if cfg.SessionSecretGenerated && cfg.DevUser == "" {
+		log.Warn("GOGRAB_SESSION_SECRET unset: using a random per-process key; all sessions end on restart")
+	}
+	if cfg.AllowSignup && cfg.SignupInviteToken == "" {
+		log.Warn("GOGRAB_SIGNUP_ENABLED=true without GOGRAB_SIGNUP_TOKEN: anyone can create an operator account")
+	}
+	if len(cfg.TrustedProxies) == 0 {
+		log.Info("no GOGRAB_TRUSTED_PROXY_CIDRS: X-Forwarded-For ignored, using TCP peer address for rate limits and audit")
+	}
 
 	mux := buildRouter(cfg, deps, log)
+	resolver := clientip.NewResolver(cfg.TrustedProxies)
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           handlers.SecurityHeaders(withRequestLog(log, mux)),
+		Handler:           resolver.Middleware(handlers.SecurityHeaders(withRequestLog(log, mux))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -180,16 +196,18 @@ func run() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	err = srv.Shutdown(shutdownCtx)
+	auditLog.Wait() // flush in-flight audit inserts before the pool closes
+	return err
 }
 
 func buildRouter(cfg config.Config, deps *handlers.Deps, log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 
 	// --- public API (rate-limited + scan-backoff, unauthenticated) ---
-	publicRL := newRateLimiter(rate.Limit(float64(cfg.RatePerMin)/60.0), cfg.RateBurst)
+	publicRL := ratelimit.New(rate.Limit(float64(cfg.RatePerMin)/60.0), cfg.RateBurst)
 	notFoundBackoff := handlers.NewNotFoundTracker()
-	publicMW := chain(publicRL.Middleware, notFoundBackoff.Middleware)
+	publicMW := chain(publicRL.Middleware(clientip.String), notFoundBackoff.Middleware)
 
 	mux.Handle("GET /api/requests/{token}/meta", publicMW(http.HandlerFunc(deps.PublicMeta)))
 	mux.Handle("POST /api/requests/{token}/submit", publicMW(http.HandlerFunc(deps.PublicSubmit)))
@@ -217,12 +235,16 @@ func buildRouter(cfg config.Config, deps *handlers.Deps, log *slog.Logger) http.
 	mux.Handle("DELETE /api/admin/auth/credentials/{id}", admin(http.HandlerFunc(deps.AuthDeleteCredential)))
 	mux.Handle("POST /api/admin/auth/logout", admin(http.HandlerFunc(deps.AuthLogout)))
 
-	// Login + signup — unauthenticated; signup is rate-limited per IP.
-	signupRL := newRateLimiter(rate.Limit(float64(cfg.SignupRatePerHour)/3600.0), cfg.SignupRatePerHour)
-	mux.Handle("POST /api/admin/auth/login/begin", http.HandlerFunc(deps.AuthLoginBegin))
-	mux.Handle("POST /api/admin/auth/login/finish", http.HandlerFunc(deps.AuthLoginFinish))
-	mux.Handle("POST /api/admin/auth/signup/begin", signupRL.Middleware(http.HandlerFunc(deps.AuthSignupBegin)))
-	mux.Handle("POST /api/admin/auth/signup/finish", signupRL.Middleware(http.HandlerFunc(deps.AuthSignupFinish)))
+	// Login + signup — unauthenticated, rate-limited per client IP.
+	signupRL := ratelimit.New(rate.Limit(float64(cfg.SignupRatePerHour)/3600.0), cfg.SignupRatePerHour,
+		ratelimit.WithTTL(2*time.Hour)).Middleware(clientip.String)
+	loginRL := ratelimit.New(rate.Limit(float64(cfg.LoginRatePerMin)/60.0), cfg.LoginRatePerMin).
+		Middleware(clientip.String)
+	mux.Handle("POST /api/admin/auth/login/begin", loginRL(http.HandlerFunc(deps.AuthLoginBegin)))
+	mux.Handle("POST /api/admin/auth/login/finish", loginRL(http.HandlerFunc(deps.AuthLoginFinish)))
+	mux.Handle("GET /api/admin/auth/signup/status", loginRL(http.HandlerFunc(deps.AuthSignupStatus)))
+	mux.Handle("POST /api/admin/auth/signup/begin", signupRL(http.HandlerFunc(deps.AuthSignupBegin)))
+	mux.Handle("POST /api/admin/auth/signup/finish", signupRL(http.HandlerFunc(deps.AuthSignupFinish)))
 
 	mux.Handle("GET /api/admin/audit", admin(http.HandlerFunc(deps.AdminAudit)))
 
@@ -241,6 +263,11 @@ func buildRouter(cfg config.Config, deps *handlers.Deps, log *slog.Logger) http.
 // for client-side routes (/admin/*, /r/*). API and /healthz are handled by
 // more-specific patterns above.
 func spaHandler(log *slog.Logger) http.Handler {
+	// The distroless image has no /etc/mime.types; register the PWA manifest
+	// type explicitly so it is not served as text/plain.
+	if err := mime.AddExtensionType(".webmanifest", "application/manifest+json"); err != nil {
+		log.Warn("register mime type", "err", err)
+	}
 	sub, err := fs.Sub(web.FS, "build")
 	if err != nil {
 		log.Error("embed sub", "err", err)
@@ -297,7 +324,7 @@ func withRequestLog(log *slog.Logger, next http.Handler) http.Handler {
 			"path", r.URL.Path,
 			"status", sr.status,
 			"dur_ms", time.Since(start).Milliseconds(),
-			"ip", clientIP(r),
+			"ip", clientip.String(r),
 		)
 	})
 }
@@ -310,54 +337,6 @@ type statusRecorder struct {
 func (s *statusRecorder) WriteHeader(code int) {
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)
-}
-
-func clientIP(r *http.Request) string {
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		if comma := strings.Index(v, ","); comma >= 0 {
-			return strings.TrimSpace(v[:comma])
-		}
-		return strings.TrimSpace(v)
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
-
-// --- rate limiter ---------------------------------------------------------
-
-type rateLimiter struct {
-	limit rate.Limit
-	burst int
-	mu    sync.Mutex
-	bkts  map[string]*rate.Limiter
-}
-
-func newRateLimiter(r rate.Limit, b int) *rateLimiter {
-	return &rateLimiter{limit: r, burst: b, bkts: make(map[string]*rate.Limiter)}
-}
-
-func (rl *rateLimiter) get(key string) *rate.Limiter {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	if l, ok := rl.bkts[key]; ok {
-		return l
-	}
-	l := rate.NewLimiter(rl.limit, rl.burst)
-	rl.bkts[key] = l
-	return l
-}
-
-func (rl *rateLimiter) Middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !rl.get(clientIP(r)).Allow() {
-			w.Header().Set("Retry-After", "60")
-			http.Error(w, `{"error":"rate_limited","message":"too many requests"}`, http.StatusTooManyRequests)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 // --- background jobs ------------------------------------------------------
