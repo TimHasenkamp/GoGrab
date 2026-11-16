@@ -68,10 +68,11 @@ GOGRAB_SESSION_SECRET=<head -c 32 /dev/urandom | basenc --base64url | tr -d '='>
 TRAEFIK_CERTRESOLVER=letsencrypt          # name of your traefik cert resolver
 
 # --- Auth ---
-# Login is built into the app. Visit /admin/signup once to create your
-# operator account; after that, /admin/login. Set this to false once you've
-# onboarded everyone who needs an account.
-GOGRAB_SIGNUP_ENABLED=true
+# Login is built into the app. The first /admin/signup creates the operator
+# account, then signup closes automatically. Strongly recommended for a
+# publicly reachable host: set an invite token BEFORE the first start so
+# nobody can race you to that first account.
+GOGRAB_SIGNUP_TOKEN=<openssl rand -base64 24>
 
 # --- Branding (optional) ---
 GOGRAB_BRAND_NAME=GoGrab
@@ -97,21 +98,24 @@ without them): `GOGRAB_HOST`, `POSTGRES_PASSWORD`, `GOGRAB_SESSION_SECRET`.
 
 GoGrab handles auth itself — no external IDP needed.
 
-- `/admin/signup` creates an operator account. The first request from a fresh
-  install is the one where you become the admin: pick a username, register
-  a WebAuthn authenticator (YubiKey, Passkey, Hello…), get a session cookie.
+- `/admin/signup` creates an operator account. On a fresh install the first
+  completed signup becomes the admin: pick a username, register a WebAuthn
+  authenticator (YubiKey, Passkey, Hello…), get a session cookie. The
+  operator row and its first credential are created atomically, so a
+  half-finished signup leaves nothing behind that someone else could claim.
 - `/admin/login` brings an existing account back. Same authenticator → session
   cookie → unlocked Master-KEK.
 - The session cookie is HMAC-signed with `GOGRAB_SESSION_SECRET`, HttpOnly,
   Secure, SameSite=Lax, 30-day rolling expiry.
-- After you've onboarded all the operator accounts you want, flip
-  `GOGRAB_SIGNUP_ENABLED=false` and `docker compose up -d` to close
-  `/admin/signup` to the public. Existing accounts keep working; you can still
-  add more authenticators to existing accounts via `/admin/security`.
-
-Until you set `GOGRAB_SIGNUP_ENABLED=false`, `/admin/signup` is reachable on
-the public internet but rate-limited (default 3 attempts per source IP per
-hour, see `GOGRAB_SIGNUP_RATE_PER_HOUR`).
+- Signup policy:
+  - default: only the very first account can be created, then signup closes;
+  - `GOGRAB_SIGNUP_TOKEN=<secret>`: every signup (including the first) needs
+    the token — hand out `https://<host>/admin/signup?invite=<secret>`;
+  - `GOGRAB_SIGNUP_ENABLED=true`: anyone may sign up (not recommended).
+- Signup (3/h) and login (10/min) are rate-limited per client IP. The client
+  IP is taken from `X-Forwarded-For` only when the TCP peer is inside
+  `GOGRAB_TRUSTED_PROXY_CIDRS` (compose default: docker networks + loopback),
+  and then the right-most untrusted hop is used — a client cannot spoof it.
 
 ### 3. GHCR pull access
 

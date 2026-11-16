@@ -12,6 +12,20 @@ jobs:
   go:
     name: Go build, vet, test
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gograb
+          POSTGRES_PASSWORD: gograb
+          POSTGRES_DB: gograb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gograb -d gograb"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      GOGRAB_DATABASE_URL: postgres://gograb:gograb@localhost:5432/gograb?sslmode=disable
+      GOGRAB_TEST_DATABASE_URL: postgres://gograb:gograb@localhost:5432/gograb?sslmode=disable
     steps:
       - uses: actions/checkout@v6
 
@@ -26,6 +40,9 @@ jobs:
 
       - name: go vet
         run: go vet ./...
+
+      - name: migrate test DB
+        run: go run ./cmd/server migrate up
 
       - name: go test
         run: go test -race -count=1 ./...
@@ -56,3 +73,17 @@ jobs:
 
       - name: npm run build
         run: npm run build
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: Mobile E2E (iPhone SE, Pixel 7, iPhone 14 WebKit)
+        run: npm run test:e2e
+
+      - name: Upload Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: web/test-results/
+          retention-days: 7

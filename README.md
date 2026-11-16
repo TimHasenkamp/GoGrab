@@ -117,8 +117,9 @@ production, also set:
 - `GOGRAB_SESSION_SECRET` = 32 random bytes, base64url-encoded, stable across
   restarts (also signs the login session cookie)
 - A real `POSTGRES_PASSWORD` (rotate from the `CHANGEME` default)
-- After onboarding all the operators you want, flip `GOGRAB_SIGNUP_ENABLED=false`
-  to close down `/admin/signup`
+- `GOGRAB_TRUSTED_PROXY_CIDRS` = the network your reverse proxy connects from
+- Signup is closed after the first account by default. Set `GOGRAB_SIGNUP_TOKEN`
+  before the first start of a public instance; see [docs/DEPLOY.md](docs/DEPLOY.md#auth)
 
 ## Deployment
 

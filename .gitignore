@@ -39,3 +39,7 @@ pnpm-debug.log*
 
 # OS
 Thumbs.db
+
+# Playwright
+web/test-results/
+web/playwright-report/

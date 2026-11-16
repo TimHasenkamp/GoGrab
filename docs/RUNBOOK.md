@@ -33,9 +33,11 @@ skip that step.
 You're locked out of all wrapped data. There is no recovery path on the
 server side by design.
 
-- For *future* requests: register a fresh primary on a new YubiKey at
-  `/admin/setup` (the operator row will offer setup again once all
-  credentials are gone — server enforces this via `CountCredentialsByOperator`).
+- For *future* requests: create a new account. Signup is closed once an
+  operator exists, so set `GOGRAB_SIGNUP_TOKEN=<random, ≥16 chars>`, restart,
+  and open `/admin/signup?invite=<token>` with a new username. Remove the
+  token again afterwards. (The old operator row can only be deleted after
+  its requests: `DELETE FROM requests WHERE operator_id = …` first.)
 - For *existing* unretrieved requests: gone. The wrapped per-request keys
   cannot be unwrapped without the master KEK. Cancel them and apologise
   to the customer.
@@ -63,21 +65,20 @@ Authentik is the only thing that injects that username via the header.
 After the SQL update + Authentik change, the next login finds the renamed
 row and everything continues to work.
 
-## "Authentik is down or compromised — emergency access"
+## "An optional forward-auth layer (Authentik etc.) is down"
 
-GoGrab's admin endpoints are gated by Authentik forward-auth. If Authentik
-is down you have **no** admin access. Options:
+GoGrab's own passkey login does not depend on it. Clear
+`TRAEFIK_AUTH_MIDDLEWARE` and `docker compose up -d` to drop the extra layer;
+`/admin/*` stays protected by the built-in session login.
 
-1. **Bypass via `GOGRAB_DEV_USER`**: stop the app, set
-   `GOGRAB_DEV_USER=your-username` and `GOGRAB_TRUSTED_PROXY=0`, restart.
-   The dev middleware injects a fixed user, bypassing forward-auth. **Only
-   do this on a host you control physically/network-wise.** Authentik
-   compromise is bad enough — don't expose this dev-mode endpoint to the
-   internet.
-2. **Direct DB inspection** while Authentik is down lets you read metadata
-   (descriptions, statuses) but not plaintext. Useful for triage.
+`GOGRAB_DEV_USER` is **not** an emergency switch for production: it disables
+authentication completely, and the app refuses to start with it while
+`GOGRAB_PUBLIC_BASE_URL` is https. Use it only on a local, unexposed copy.
 
-After Authentik recovery: rotate any credentials that may have been
+**Direct DB inspection** lets you read metadata (descriptions, statuses) but
+never plaintext. Useful for triage.
+
+After any suspected compromise: rotate any credentials that may have been
 exfiltrated, and review the audit log for `request.retrieve` or
 `credential.register` events you didn't initiate.
 
